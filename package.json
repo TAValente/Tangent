@@ -1,0 +1,28 @@
+{
+  "name": "vector",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "C:\\Progra~1\\nodejs\\node.exe node_modules/next/dist/bin/next dev",
+    "build": "C:\\Progra~1\\nodejs\\node.exe node_modules/next/dist/bin/next build",
+    "db:check": "C:\\Progra~1\\nodejs\\node.exe scripts/db-check.mjs",
+    "db:push": "C:\\Progra~1\\nodejs\\node.exe scripts/db-push.mjs",
+    "start": "C:\\Progra~1\\nodejs\\node.exe node_modules/next/dist/bin/next start",
+    "lint": "C:\\Progra~1\\nodejs\\node.exe node_modules/next/dist/bin/next lint"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.86.0",
+    "next": "^16.0.7",
+    "openai": "^6.9.1",
+    "pg": "^8.21.0",
+    "react": "^19.2.1",
+    "react-dom": "^19.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "@types/pg": "^8.20.0",
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
+    "typescript": "^5.9.3"
+  }
+}
