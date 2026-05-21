@@ -244,6 +244,10 @@ textarea {
   padding-left: 10px;
 }
 
+.queue-item.reviewed-inline {
+  opacity: 0.58;
+}
+
 .queue-item strong {
   font-size: 14px;
 }

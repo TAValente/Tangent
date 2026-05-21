@@ -582,7 +582,8 @@ export default async function Home({
         dangerouslySetInnerHTML={{
           __html: `
 (() => {
-  const jobs = new Map((window.__SIGNAL_JOBS__ || []).map((job) => [job.id, job]));
+  const jobList = window.__SIGNAL_JOBS__ || [];
+  const jobs = new Map(jobList.map((job) => [job.id, job]));
   const reactionLabels = {
     skip: "Skip",
     maybe: "Maybe",
@@ -599,8 +600,30 @@ export default async function Home({
     const element = document.getElementById(id);
     if (element) element.value = value || "";
   };
+  const resetReactionForm = () => {
+    const form = document.querySelector(".quick-reaction");
+    if (!form) return;
+    form.classList.remove("is-saving");
+    delete form.dataset.pendingReaction;
+    form.querySelectorAll("button").forEach((button) => {
+      button.disabled = false;
+    });
+  };
+  const markQueueItem = (id, label) => {
+    const item = document.querySelector("[data-job-id='" + CSS.escape(id) + "']");
+    if (!item) return;
+    item.classList.add("reviewed-inline");
+    const state = item.querySelector("em");
+    if (state) state.textContent = label;
+  };
+  const nextUnreviewedJob = (id) => {
+    const currentIndex = Math.max(jobList.findIndex((job) => job.id === id), 0);
+    const candidates = [...jobList.slice(currentIndex + 1), ...jobList.slice(0, currentIndex)];
+    return candidates.find((job) => !job.reaction && job.id !== id) || null;
+  };
   const renderJob = (job) => {
     if (!job) return;
+    resetReactionForm();
     setText("role-company", job.company || "Opportunity");
     setText("role-title", job.title);
     const action = document.getElementById("role-action");
@@ -674,21 +697,64 @@ export default async function Home({
   document.addEventListener("submit", (event) => {
     const form = event.target.closest(".quick-reaction");
     if (!form) return;
+    event.preventDefault();
+    const id = document.getElementById("reaction-id")?.value || "";
     const value = form.dataset.pendingReaction || "";
+    if (!id || !value) return;
     const label = reactionLabels[value] || "reaction";
+    const comment = document.getElementById("reaction-comment")?.value || "";
+    const metadata = {
+      title: document.getElementById("reaction-title")?.value || "",
+      company: document.getElementById("reaction-company")?.value || "",
+      sourceUrl: document.getElementById("reaction-source-url")?.value || ""
+    };
+    const currentJob = jobs.get(id);
+    if (currentJob) {
+      currentJob.reaction = value;
+      currentJob.reactionLabel = label;
+    }
     const banner = document.getElementById("capture-banner");
     if (banner) {
       banner.hidden = false;
-      banner.textContent = "Saving " + label + "...";
+      banner.textContent = "Saved " + label + ". Moving on...";
     }
     const action = document.getElementById("role-action");
     if (action) {
       action.textContent = label;
       action.className = "action reviewed";
     }
+    markQueueItem(id, label);
     form.classList.add("is-saving");
     form.querySelectorAll("button").forEach((button) => {
       button.disabled = true;
+    });
+    const nextJob = nextUnreviewedJob(id);
+    if (nextJob) {
+      history.replaceState(null, "", "#job-" + nextJob.id);
+      renderJob(nextJob);
+    }
+    fetch("/api/opportunities/" + encodeURIComponent(id) + "/react", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        value,
+        comment,
+        metadata
+      }),
+      keepalive: true
+    }).then((response) => {
+      if (!response.ok) throw new Error("Reaction save failed");
+    }).catch(() => {
+      const failedBanner = document.getElementById("capture-banner");
+      if (failedBanner) {
+        failedBanner.hidden = false;
+        failedBanner.textContent = "Save failed. Try that reaction again.";
+      }
+      if (currentJob) {
+        currentJob.reaction = null;
+        currentJob.reactionLabel = "Unreviewed";
+      }
+      markQueueItem(id, "Save failed");
     });
   });
   const initialId = location.hash.startsWith("#job-") ? location.hash.slice(5) : null;
