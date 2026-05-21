@@ -213,6 +213,12 @@ textarea {
   padding-top: 14px;
 }
 
+.reviewed-drawer {
+  border-top: 1px solid var(--line);
+  margin-top: 18px;
+  padding-top: 12px;
+}
+
 .todo-section {
   border-top: 1px solid var(--line);
   color: #76500d;
@@ -262,8 +268,9 @@ textarea {
 .summary {
   border-bottom: 1px solid var(--line);
   color: #303832;
-  font-size: 17px;
-  padding-bottom: 18px;
+  font-size: 15px;
+  margin-bottom: 12px;
+  padding-bottom: 12px;
 }
 
 .source-cta {
@@ -348,6 +355,19 @@ textarea {
   margin-bottom: 18px;
 }
 
+.job-rating-panel p,
+.interpretation-panel p {
+  margin-bottom: 8px;
+}
+
+.quick-reaction {
+  background: #f5faf7;
+  border: 1px solid #bfd6cd;
+  border-radius: 8px;
+  margin: 0 0 14px;
+  padding: 12px;
+}
+
 .calibration {
   background: #eef5f1;
   border: 1px solid #bfd6cd;
@@ -361,6 +381,30 @@ textarea {
 .calibration span {
   color: var(--accent-strong);
   font-size: 13px;
+}
+
+.signal-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 12px;
+}
+
+.signal-chip {
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 6px 9px;
+}
+
+.signal-chip.fit {
+  background: #e7f0ec;
+  color: var(--accent-strong);
+}
+
+.signal-chip.risk {
+  background: #fff0ed;
+  color: #8a3327;
 }
 
 .interpretation-grid {
@@ -464,8 +508,8 @@ li {
 
 .full-description {
   border-top: 1px solid var(--line);
-  margin-top: 22px;
-  padding-top: 18px;
+  margin-top: 14px;
+  padding-top: 12px;
 }
 
 .description {

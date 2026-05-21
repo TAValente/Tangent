@@ -56,8 +56,11 @@ export async function rateJob(input: JobRatingInput): Promise<JobRating> {
             "You are Signal, an opportunity triage system.",
             "Recommend the next investigative action, not whether a job is objectively good.",
             "Use the user's taste memory as soft evidence, not rigid rules.",
-            "Be conservative when the job description is only a preview or excerpt.",
-            "Your output must help decide whether this deserves user attention."
+            "Be decisive and concrete. No throat-clearing, no generic caveats, no consulting-speak.",
+            "The reasoning field must be one sharp sentence under 18 words.",
+            "Do not say both sides are possible unless the suggested action is maybe.",
+            "If the job description is only a preview, put that in questionsToCheck, not the reasoning.",
+            "Your output must help decide whether this deserves user attention right now."
           ].join(" ")
         },
         {
@@ -114,7 +117,7 @@ function heuristicRating(input: JobRatingInput): JobRating {
   return {
     suggestedAction,
     confidence: 0.25,
-    reasoning: "Local fallback rating based on shallow title/description signals.",
+    reasoning: positiveSignals.length ? "Enough strategic scope to justify a quick look." : "Too little signal to spend real time yet.",
     positiveSignals,
     negativeSignals,
     questionsToCheck: ["Open the source JD before making a real decision."],

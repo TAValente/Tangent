@@ -603,6 +603,8 @@ export default async function Home({
         String(b.created_at ?? "").localeCompare(String(a.created_at ?? ""))
       );
     });
+  const visibleUnreviewed = dedupeOpportunities(unreviewed);
+  const hiddenDuplicateCount = unreviewed.length - visibleUnreviewed.length;
   const todos = opportunities.filter((opportunity) => isTodoReaction(opportunity.last_reaction));
   const maybeLater = opportunities.filter((opportunity) => opportunity.last_reaction === "maybe");
   const skipped = opportunities.filter((opportunity) => opportunity.last_reaction === "skip");
@@ -704,10 +706,10 @@ export default async function Home({
 
         <aside className="queue">
           <h2>Queue</h2>
-          <p className="muted">Unreviewed jobs are ordered by Signal's current read of expected investigation value.</p>
+          {hiddenDuplicateCount > 0 ? <p className="muted">{hiddenDuplicateCount} duplicate listings hidden.</p> : null}
           {opportunities.length === 0 ? <p className="muted">Import or paste jobs to begin.</p> : null}
-          {unreviewed.length > 0 ? <p className="queue-section">Unreviewed</p> : null}
-          {unreviewed.map((opportunity) => (
+          {visibleUnreviewed.length > 0 ? <p className="queue-section">Unreviewed</p> : null}
+          {visibleUnreviewed.map((opportunity) => (
             <QueueItem
               key={opportunity.id}
               opportunity={opportunity}
@@ -719,14 +721,17 @@ export default async function Home({
           {todos.map((opportunity) => (
             <QueueItem key={opportunity.id} opportunity={opportunity} selectedId={selected?.id} />
           ))}
-          {maybeLater.length > 0 ? <p className="queue-section reviewed-section">Maybe later</p> : null}
-          {maybeLater.map((opportunity) => (
-            <QueueItem key={opportunity.id} opportunity={opportunity} selectedId={selected?.id} />
-          ))}
-          {skipped.length > 0 ? <p className="queue-section reviewed-section">Skipped</p> : null}
-          {skipped.map((opportunity) => (
-            <QueueItem key={opportunity.id} opportunity={opportunity} selectedId={selected?.id} />
-          ))}
+          {maybeLater.length + skipped.length > 0 ? (
+            <details className="reviewed-drawer">
+              <summary>Reviewed archive ({maybeLater.length + skipped.length})</summary>
+              {maybeLater.map((opportunity) => (
+                <QueueItem key={opportunity.id} opportunity={opportunity} selectedId={selected?.id} />
+              ))}
+              {skipped.map((opportunity) => (
+                <QueueItem key={opportunity.id} opportunity={opportunity} selectedId={selected?.id} />
+              ))}
+            </details>
+          ) : null}
         </aside>
 
         <section className="review">
@@ -752,6 +757,29 @@ export default async function Home({
 
               <p className="summary">{selected.summary}</p>
 
+              <form action={reactToJob} className="quick-reaction">
+                <input name="id" type="hidden" value={selected.id} />
+                <input name="title" type="hidden" value={selected.title} />
+                <input name="company" type="hidden" value={selected.company ?? ""} />
+                <input name="sourceUrl" type="hidden" value={selected.source_url ?? ""} />
+                <label>
+                  Quick note
+                  <textarea
+                    defaultValue={selected.last_reaction_comment ?? ""}
+                    name="comment"
+                    placeholder="Optional: one sentence on why"
+                    rows={2}
+                  />
+                </label>
+                <div className="reaction-grid">
+                  {reactions.map((reaction) => (
+                    <button className={`reaction ${reaction.tone}`} key={reaction.value} name="reaction" value={reaction.value}>
+                      {reaction.label}
+                    </button>
+                  ))}
+                </div>
+              </form>
+
               {selectedRating ? (
                 <section className="job-rating-panel">
                   <h3>Signal pre-rating</h3>
@@ -759,7 +787,14 @@ export default async function Home({
                     Suggested action: <strong>{labelFor(selectedRating.suggested_action)}</strong> ·{" "}
                     {Math.round(selectedRating.confidence * 100)}% confidence
                   </p>
-                  <p>{selectedRating.reasoning}</p>
+                  <div className="signal-chips">
+                    {selectedRating.negative_signals.slice(0, 2).map((signal) => (
+                      <span className="signal-chip risk" key={signal}>{signal}</span>
+                    ))}
+                    {selectedRating.positive_signals.slice(0, 2).map((signal) => (
+                      <span className="signal-chip fit" key={signal}>{signal}</span>
+                    ))}
+                  </div>
                   {selected.last_reaction ? (
                     <div className="calibration">
                       <strong>Calibration</strong>
@@ -776,12 +811,16 @@ export default async function Home({
                   ) : (
                     <p className="muted">Calibration starts after you react.</p>
                   )}
-                  <div className="interpretation-grid">
-                    <SignalList title="Why it may fit" items={selectedRating.positive_signals} />
-                    <SignalList title="Risks" items={selectedRating.negative_signals} />
-                    <SignalList title="Check in source JD" items={selectedRating.questions_to_check} />
-                  </div>
-                  <p className="muted">Powered by: {selectedRating.provider === "openai" ? "OpenAI" : "local heuristic"}</p>
+                  <details>
+                    <summary>Signal details</summary>
+                    <p>{selectedRating.reasoning}</p>
+                    <div className="interpretation-grid">
+                      <SignalList title="Why it may fit" items={selectedRating.positive_signals} />
+                      <SignalList title="Risks" items={selectedRating.negative_signals} />
+                      <SignalList title="Check in source JD" items={selectedRating.questions_to_check} />
+                    </div>
+                    <p className="muted">Powered by: {selectedRating.provider === "openai" ? "OpenAI" : "local heuristic"}</p>
+                  </details>
                 </section>
               ) : null}
 
@@ -844,39 +883,13 @@ export default async function Home({
                 </section>
               ) : null}
 
-              <form action={reactToJob}>
-                <input name="id" type="hidden" value={selected.id} />
-                <input name="title" type="hidden" value={selected.title} />
-                <input name="company" type="hidden" value={selected.company ?? ""} />
-                <input name="sourceUrl" type="hidden" value={selected.source_url ?? ""} />
-                <label>
-                  Reaction comment
-                  <textarea
-                    defaultValue={selected.last_reaction_comment ?? ""}
-                    name="comment"
-                    placeholder="What made this worth skipping, investigating, or chasing?"
-                    rows={4}
-                  />
-                </label>
-                <div className="reaction-grid">
-                  {reactions.map((reaction) => (
-                    <button className={`reaction ${reaction.tone}`} key={reaction.value} name="reaction" value={reaction.value}>
-                      {reaction.label}
-                    </button>
-                  ))}
-                </div>
-              </form>
-
-              <section className="full-description">
-                <h3>{isLikelyTruncated(selected.raw_description) ? "Imported description excerpt" : "Full description"}</h3>
+              <details className="full-description">
+                <summary>{isLikelyTruncated(selected.raw_description) ? "Imported description excerpt" : "Description"}</summary>
                 <p className="description">{selected.raw_description}</p>
                 {selected.source_url && isLikelyTruncated(selected.raw_description) ? (
-                  <p className="muted">
-                    Adzuna appears to have returned an excerpt for this role. Use the Source link for the complete
-                    original listing.
-                  </p>
+                  <p className="muted">Use the source link for the complete original listing.</p>
                 ) : null}
-              </section>
+              </details>
             </>
           ) : (
             <div className="empty">
@@ -892,6 +905,16 @@ export default async function Home({
 
 function labelFor(value: string) {
   return reactions.find((reaction) => reaction.value === value)?.label ?? value;
+}
+
+function dedupeOpportunities(opportunities: Opportunity[]) {
+  const seen = new Set<string>();
+  return opportunities.filter((opportunity) => {
+    const key = `${opportunity.title.trim().toLowerCase()}::${(opportunity.company ?? "").trim().toLowerCase()}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 function QueueItem({
