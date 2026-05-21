@@ -502,7 +502,6 @@ export default async function Home({
   const selectedCalibration = selected
     ? calibrations.find((calibration) => calibration.opportunity_id === selected.id)
     : undefined;
-  const patterns = summarizePatterns(interpretations);
   const ratingByOpportunity = new Map(ratings.map((rating) => [rating.opportunity_id, rating]));
   const unreviewed = opportunities
     .filter((opportunity) => !opportunity.last_reaction)
@@ -520,7 +519,6 @@ export default async function Home({
   const todos = opportunities.filter((opportunity) => isTodoReaction(opportunity.last_reaction));
   const maybeLater = opportunities.filter((opportunity) => opportunity.last_reaction === "maybe");
   const skipped = opportunities.filter((opportunity) => opportunity.last_reaction === "skip");
-  const learningSummary = summarizeLearning(tasteMemory, calibrations, corrections);
   const selectedSummary = selected ? cleanSummary(selected) : null;
   const selectedRatingSignals = selectedRating ? primarySignals(selectedRating) : [];
   const defaultLocation = process.env.SIGNAL_DEFAULT_LOCATION ?? "";
@@ -546,7 +544,6 @@ export default async function Home({
         ? {
             action: rating.suggested_action,
             actionLabel: labelFor(rating.suggested_action),
-            confidence: Math.round(rating.confidence * 100),
             reasoning: rating.reasoning,
             signals: primarySignals(rating)
           }
@@ -653,13 +650,13 @@ export default async function Home({
     setValue("reaction-company", job.company);
     setValue("reaction-source-url", job.sourceUrl);
     setValue("reaction-comment", "");
+    setText("saved-state", job.reaction ? "Saved as " + job.reactionLabel + ". Click another reaction to overwrite." : "No reaction saved yet.");
     const source = document.getElementById("source-cta");
     if (source && job.sourceUrl) source.href = job.sourceUrl;
     setText("description-label", job.descriptionLabel || "Description");
     setText("description-text", job.description || "");
     if (job.rating) {
       setText("signal-action", job.rating.actionLabel);
-      setText("signal-confidence", job.rating.confidence + "%");
       setText("signal-reasoning", job.rating.reasoning || "");
       const chips = document.getElementById("signal-chips");
       if (chips) {
@@ -726,6 +723,7 @@ export default async function Home({
       action.textContent = label;
       action.className = "action reviewed";
     }
+    setText("saved-state", "Saved as " + label + ". Click another reaction to overwrite.");
     markQueueItem(id, label);
     form.classList.add("is-saving");
     form.querySelectorAll("button").forEach((button) => {
@@ -769,10 +767,11 @@ export default async function Home({
         }}
       />
 
-      <section className="workspace review-workspace">
-        <aside className="source-panel">
+      <details className="import-drawer">
+        <summary>Add jobs</summary>
+        <div className="import-grid">
           <form action={importJobs}>
-            <h2>Import jobs</h2>
+            <h2>Import</h2>
             <label>
               Search
               <input name="query" />
@@ -799,7 +798,7 @@ export default async function Home({
           </form>
 
           <form action={addManualJob}>
-            <h2>Paste one</h2>
+            <h2>Paste</h2>
             <label>
               Role
               <input name="title" required />
@@ -814,39 +813,10 @@ export default async function Home({
             </label>
             <button>Save pasted job</button>
           </form>
-          {params.status ? <p className="status">{statusText(params.status)}</p> : null}
-          <section className="patterns-panel">
-            <h2>Patterns</h2>
-            {patterns.length === 0 ? <p className="muted">React to jobs to start building signal memory.</p> : null}
-            {patterns.map((pattern) => (
-              <div className="pattern" key={pattern.label}>
-                <strong>{pattern.label}</strong>
-                <span>{pattern.count} mentions</span>
-              </div>
-            ))}
-          </section>
-          <section className="patterns-panel">
-            <h2>Taste memory</h2>
-            {tasteMemory.length === 0 ? <p className="muted">No durable memory yet.</p> : null}
-            {tasteMemory.map((memory) => (
-              <div className="pattern" key={memory.id}>
-                <strong>{memory.signal}</strong>
-                <span>
-                  {memory.direction} · {memory.evidence_count} evidence · {Math.round(memory.confidence * 100)}%
-                </span>
-              </div>
-            ))}
-          </section>
-          <section className="patterns-panel">
-            <h2>Learning check</h2>
-            {learningSummary.map((item) => (
-              <div className="pattern" key={item.label}>
-                <strong>{item.label}</strong>
-                <span>{item.detail}</span>
-              </div>
-            ))}
-          </section>
-        </aside>
+        </div>
+      </details>
+
+      <section className="workspace review-workspace">
 
         <aside className="queue">
           <h2>Queue</h2>
@@ -918,6 +888,11 @@ export default async function Home({
                     rows={2}
                   />
                 </label>
+                <p className="saved-state" id="saved-state">
+                  {selected.last_reaction
+                    ? `Saved as ${labelFor(selected.last_reaction)}. Click another reaction to overwrite.`
+                    : "No reaction saved yet."}
+                </p>
                 <div className="reaction-grid">
                   {reactions.map((reaction) => (
                     <button className={`reaction ${reaction.tone}`} key={reaction.value} name="reaction" value={reaction.value}>
@@ -929,15 +904,11 @@ export default async function Home({
 
               {selectedRating ? (
                 <section className="job-rating-panel">
-                  <h3>Signal says</h3>
+                  <h3>Signal glance</h3>
                   <div className="signal-call">
                     <strong id="signal-action">{labelFor(selectedRating.suggested_action)}</strong>
-                    <span id="signal-confidence">{Math.round(selectedRating.confidence * 100)}%</span>
                   </div>
-                  <p>
-                    Suggested action: <strong>{labelFor(selectedRating.suggested_action)}</strong> ·{" "}
-                    {Math.round(selectedRating.confidence * 100)}% confidence
-                  </p>
+                  <p id="signal-reasoning">{selectedRating.reasoning}</p>
                   <div className="signal-chips" id="signal-chips">
                     {selectedRatingSignals.length > 0 ? (
                       selectedRatingSignals.map((signal) => (
@@ -949,32 +920,6 @@ export default async function Home({
                       <span className="muted">No sharp signal yet.</span>
                     )}
                   </div>
-                  {selected.last_reaction ? (
-                    <div className="calibration">
-                      <strong>Calibration</strong>
-                      {selectedCalibration ? (
-                        <span>
-                          Signal suggested {labelFor(selectedCalibration.suggested_action)}. You chose{" "}
-                          {labelFor(selectedCalibration.actual_reaction)}. Result:{" "}
-                          {calibrationLabel(selectedCalibration.calibration)}.
-                        </span>
-                      ) : (
-                        <span>Pending recalculation from your latest reaction.</span>
-                      )}
-                    </div>
-                  ) : (
-                    <p className="muted">Calibration starts after you react.</p>
-                  )}
-                  <details>
-                    <summary>Signal details</summary>
-                    <p id="signal-reasoning">{selectedRating.reasoning}</p>
-                    <div className="interpretation-grid">
-                      <SignalList title="Why it may fit" items={selectedRating.positive_signals} />
-                      <SignalList title="Risks" items={selectedRating.negative_signals} />
-                      <SignalList title="Check in source JD" items={selectedRating.questions_to_check} />
-                    </div>
-                    <p className="muted">Powered by: {selectedRating.provider === "openai" ? "OpenAI" : "local heuristic"}</p>
-                  </details>
                 </section>
               ) : null}
 
@@ -994,46 +939,6 @@ export default async function Home({
                     {selected.last_reacted_at ? ` saved ${formatTimestamp(selected.last_reacted_at)}` : " saved"}
                   </p>
                   {selected.last_reaction_comment ? <blockquote>{selected.last_reaction_comment}</blockquote> : null}
-                </section>
-              ) : null}
-
-              {selectedInterpretation ? (
-                <section className="interpretation-panel">
-                  <h3>Signal interpretation</h3>
-                  <p>{selectedInterpretation.inferred_summary}</p>
-                  <div className="interpretation-grid">
-                    <SignalList title="Positive signals" items={selectedInterpretation.positive_signals} />
-                    <SignalList title="Negative signals" items={selectedInterpretation.negative_signals} />
-                    <SignalList title="Open questions" items={selectedInterpretation.open_questions} />
-                  </div>
-                  <p className="muted">Confidence: {Math.round(selectedInterpretation.confidence * 100)}%</p>
-                  <p className="muted">Powered by: {selectedInterpretation.provider === "openai" ? "OpenAI" : "local heuristic"}</p>
-                  <form action={correctInterpretation} className="correction-form">
-                    <input name="interpretationId" type="hidden" value={selectedInterpretation.id} />
-                    <input name="opportunityId" type="hidden" value={selected.id} />
-                    <label>
-                      Correct this interpretation
-                      <input name="note" placeholder="Optional note for future learning" />
-                    </label>
-                    <div className="correction-actions">
-                      {correctionOptions.map((option) => (
-                        <button key={option.value} name="correction" value={option.value}>
-                          {option.label}
-                        </button>
-                      ))}
-                    </div>
-                  </form>
-                  {selectedCorrections.length > 0 ? (
-                    <div className="correction-history">
-                      <strong>Correction history</strong>
-                      {selectedCorrections.map((correction) => (
-                        <span key={correction.id}>
-                          {correctionLabel(correction.correction)}
-                          {correction.note ? `: ${correction.note}` : ""}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
                 </section>
               ) : null}
 
@@ -1143,7 +1048,7 @@ function QueueItem({
         {opportunity.last_reaction
           ? labelFor(opportunity.last_reaction)
           : rating
-            ? `${labelFor(rating.suggested_action)} - ${Math.round(rating.confidence * 100)}%`
+            ? labelFor(rating.suggested_action)
             : "Unreviewed"}
       </em>
     </a>

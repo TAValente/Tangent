@@ -117,7 +117,7 @@ h4 {
 .workspace {
   display: grid;
   gap: 18px;
-  grid-template-columns: minmax(320px, 460px) minmax(220px, 300px) minmax(360px, 1fr);
+  grid-template-columns: minmax(240px, 340px) minmax(520px, 1fr);
   margin: 0 auto;
   max-width: 1440px;
 }
@@ -193,6 +193,29 @@ textarea {
   font-weight: 800;
   margin-bottom: 14px;
   padding: 10px 12px;
+}
+
+.import-drawer {
+  margin: 0 auto 18px;
+  max-width: 1440px;
+}
+
+.import-drawer > summary {
+  color: var(--accent-strong);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 800;
+  margin-bottom: 12px;
+}
+
+.import-grid {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: grid;
+  gap: 18px;
+  grid-template-columns: 1fr 1fr;
+  padding: 18px;
 }
 
 .queue {
@@ -319,7 +342,6 @@ textarea {
   padding-left: 10px;
 }
 
-.patterns-panel,
 .interpretation-panel,
 .job-rating-panel {
   background: #fbfcf9;
@@ -359,7 +381,10 @@ textarea {
   margin-bottom: 18px;
 }
 
-.job-rating-panel > p:first-of-type {
+.job-rating-panel > p:nth-of-type(2),
+.job-rating-panel .calibration,
+.job-rating-panel details,
+.interpretation-panel {
   display: none;
 }
 
@@ -378,6 +403,13 @@ textarea {
 
 .quick-reaction.is-saving {
   box-shadow: 0 0 0 2px #bfd6cd inset;
+}
+
+.saved-state {
+  color: var(--accent-strong);
+  font-size: 13px;
+  font-weight: 800;
+  margin: 0 0 10px;
 }
 
 .calibration {
@@ -462,7 +494,7 @@ textarea {
 
 .correction-actions button,
 .reaction-grid button,
-.source-panel button {
+.import-drawer button {
   background: #f0f3ef;
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -580,6 +612,7 @@ li {
   }
 
   .form-row,
+  .import-grid,
   .signals,
   .interpretation-grid {
     grid-template-columns: 1fr;
