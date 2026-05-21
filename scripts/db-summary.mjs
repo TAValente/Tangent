@@ -29,9 +29,11 @@ for (const table of [
   "opportunities",
   "opportunity_events",
   "reaction_interpretations",
+  "interpretation_corrections",
   "opportunity_embeddings",
   "reaction_interpretation_embeddings",
   "job_ratings",
+  "rating_calibrations",
   "taste_memory"
 ]) {
   const result = await client.query(`select count(*)::int as count from ${table}`);

@@ -45,6 +45,25 @@ type JobRating = {
   questions_to_check: string[];
 };
 
+type InterpretationCorrection = {
+  id: string;
+  interpretation_id: string;
+  opportunity_id: string;
+  correction: string;
+  note: string | null;
+  created_at: string;
+};
+
+type RatingCalibration = {
+  opportunity_id: string;
+  suggested_action: string;
+  actual_reaction: string;
+  calibration: string;
+  provider: string | null;
+  rating_confidence: number | null;
+  updated_at: string;
+};
+
 type TasteMemory = {
   id: string;
   signal: string;
@@ -61,6 +80,22 @@ const reactions = [
   { value: "network_in", label: "Network in", tone: "green" },
   { value: "pursue_hard", label: "Jump on it", tone: "green" }
 ];
+
+const correctionOptions = [
+  { value: "accurate", label: "Accurate" },
+  { value: "too_strong", label: "Too strong" },
+  { value: "missing_signal", label: "Missing signal" },
+  { value: "wrong", label: "Wrong" }
+];
+
+const actionRank: Record<string, number> = {
+  skip: 0,
+  maybe: 1,
+  cold_apply: 2,
+  investigate: 3,
+  network_in: 4,
+  pursue_hard: 5
+};
 
 function env(name: string) {
   const value = process.env[name];
@@ -125,7 +160,7 @@ async function importJobs(formData: FormData) {
   };
 
   const rows =
-    payload.results?.map((job) => ({
+    payload.results?.filter((job) => Boolean(job.redirect_url)).map((job) => ({
       title: job.title || "Untitled role",
       company: job.company?.display_name || null,
       source_url: job.redirect_url || null,
@@ -260,6 +295,24 @@ async function reactToJob(formData: FormData) {
     });
   }
 
+  const { data: rating } = await supabase
+    .from("job_ratings")
+    .select("suggested_action, provider, confidence")
+    .eq("opportunity_id", id)
+    .maybeSingle();
+
+  if (rating?.suggested_action) {
+    await supabase.from("rating_calibrations").upsert({
+      opportunity_id: id,
+      suggested_action: rating.suggested_action,
+      actual_reaction: value,
+      calibration: calibrationFor(rating.suggested_action, value),
+      provider: rating.provider ?? null,
+      rating_confidence: rating.confidence ?? null,
+      updated_at: new Date().toISOString()
+    });
+  }
+
   const { data: next } = await supabase
     .from("opportunities")
     .select("id")
@@ -270,6 +323,28 @@ async function reactToJob(formData: FormData) {
     .maybeSingle();
 
   redirect(`/?job=${next?.id ?? id}&status=reacted_${value}`);
+}
+
+async function correctInterpretation(formData: FormData) {
+  "use server";
+
+  const interpretationId = String(formData.get("interpretationId") ?? "");
+  const opportunityId = String(formData.get("opportunityId") ?? "");
+  const correction = String(formData.get("correction") ?? "");
+  const note = String(formData.get("note") ?? "").trim();
+
+  if (!interpretationId || !opportunityId || !correctionOptions.some((option) => option.value === correction)) {
+    redirect(opportunityId ? `/?job=${opportunityId}&status=correction_missing` : "/?status=correction_missing");
+  }
+
+  await supabase.from("interpretation_corrections").insert({
+    interpretation_id: interpretationId,
+    opportunity_id: opportunityId,
+    correction,
+    note: note || null
+  });
+
+  redirect(`/?job=${opportunityId}&status=corrected_${correction}`);
 }
 
 export default async function Home({
@@ -288,6 +363,11 @@ export default async function Home({
     .select("*")
     .order("created_at", { ascending: false });
   const { data: ratingsData } = await supabase.from("job_ratings").select("*");
+  const { data: correctionsData } = await supabase
+    .from("interpretation_corrections")
+    .select("*")
+    .order("created_at", { ascending: false });
+  const { data: calibrationsData } = await supabase.from("rating_calibrations").select("*");
   const { data: tasteMemoryData } = await supabase
     .from("taste_memory")
     .select("*")
@@ -298,12 +378,20 @@ export default async function Home({
   const opportunities = (data ?? []) as Opportunity[];
   const interpretations = (interpretationsData ?? []) as ReactionInterpretation[];
   const ratings = (ratingsData ?? []) as JobRating[];
+  const corrections = (correctionsData ?? []) as InterpretationCorrection[];
+  const calibrations = (calibrationsData ?? []) as RatingCalibration[];
   const tasteMemory = (tasteMemoryData ?? []) as TasteMemory[];
   const selected = opportunities.find((opportunity) => opportunity.id === params.job) ?? opportunities[0];
   const selectedInterpretation = selected
     ? interpretations.find((interpretation) => interpretation.opportunity_id === selected.id)
     : undefined;
   const selectedRating = selected ? ratings.find((rating) => rating.opportunity_id === selected.id) : undefined;
+  const selectedCorrections = selectedInterpretation
+    ? corrections.filter((correction) => correction.interpretation_id === selectedInterpretation.id)
+    : [];
+  const selectedCalibration = selected
+    ? calibrations.find((calibration) => calibration.opportunity_id === selected.id)
+    : undefined;
   const patterns = summarizePatterns(interpretations);
   const unreviewed = opportunities.filter((opportunity) => !opportunity.last_reaction);
   const todos = opportunities.filter((opportunity) => isTodoReaction(opportunity.last_reaction));
@@ -447,6 +535,22 @@ export default async function Home({
                     {Math.round(selectedRating.confidence * 100)}% confidence
                   </p>
                   <p>{selectedRating.reasoning}</p>
+                  {selected.last_reaction ? (
+                    <div className="calibration">
+                      <strong>Calibration</strong>
+                      {selectedCalibration ? (
+                        <span>
+                          Signal suggested {labelFor(selectedCalibration.suggested_action)}. You chose{" "}
+                          {labelFor(selectedCalibration.actual_reaction)}. Result:{" "}
+                          {calibrationLabel(selectedCalibration.calibration)}.
+                        </span>
+                      ) : (
+                        <span>Pending recalculation from your latest reaction.</span>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="muted">Calibration starts after you react.</p>
+                  )}
                   <div className="interpretation-grid">
                     <SignalList title="Why it may fit" items={selectedRating.positive_signals} />
                     <SignalList title="Risks" items={selectedRating.negative_signals} />
@@ -486,6 +590,32 @@ export default async function Home({
                   </div>
                   <p className="muted">Confidence: {Math.round(selectedInterpretation.confidence * 100)}%</p>
                   <p className="muted">Powered by: {selectedInterpretation.provider === "openai" ? "OpenAI" : "local heuristic"}</p>
+                  <form action={correctInterpretation} className="correction-form">
+                    <input name="interpretationId" type="hidden" value={selectedInterpretation.id} />
+                    <input name="opportunityId" type="hidden" value={selected.id} />
+                    <label>
+                      Correct this interpretation
+                      <input name="note" placeholder="Optional note for future learning" />
+                    </label>
+                    <div className="correction-actions">
+                      {correctionOptions.map((option) => (
+                        <button key={option.value} name="correction" value={option.value}>
+                          {option.label}
+                        </button>
+                      ))}
+                    </div>
+                  </form>
+                  {selectedCorrections.length > 0 ? (
+                    <div className="correction-history">
+                      <strong>Correction history</strong>
+                      {selectedCorrections.map((correction) => (
+                        <span key={correction.id}>
+                          {correctionLabel(correction.correction)}
+                          {correction.note ? `: ${correction.note}` : ""}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
                 </section>
               ) : null}
 
@@ -556,6 +686,25 @@ function isTodoReaction(reaction: string | null) {
   return reaction === "cold_apply" || reaction === "investigate" || reaction === "network_in" || reaction === "pursue_hard";
 }
 
+function calibrationFor(suggestedAction: string, actualReaction: string) {
+  const suggested = actionRank[suggestedAction];
+  const actual = actionRank[actualReaction];
+  if (suggested === undefined || actual === undefined) return "different";
+  if (suggested === actual) return "matched";
+  return suggested > actual ? "overestimated" : "underestimated";
+}
+
+function calibrationLabel(value: string) {
+  if (value === "matched") return "matched";
+  if (value === "overestimated") return "Signal overestimated your interest";
+  if (value === "underestimated") return "Signal underestimated your interest";
+  return "different axis";
+}
+
+function correctionLabel(value: string) {
+  return correctionOptions.find((option) => option.value === value)?.label ?? value.replaceAll("_", " ");
+}
+
 function SignalList({ title, items }: { title: string; items: string[] }) {
   return (
     <div>
@@ -602,7 +751,9 @@ function formatTimestamp(value: string) {
 function statusText(status: string) {
   if (status.startsWith("imported_")) return `Imported ${status.replace("imported_", "")} jobs.`;
   if (status.startsWith("reacted_")) return `Saved: ${labelFor(status.replace("reacted_", ""))}.`;
+  if (status.startsWith("corrected_")) return `Correction saved: ${correctionLabel(status.replace("corrected_", ""))}.`;
   if (status === "saved") return "Saved pasted job.";
   if (status === "import_failed") return "Import failed.";
+  if (status === "correction_missing") return "Correction was missing required data.";
   return status.replaceAll("_", " ");
 }

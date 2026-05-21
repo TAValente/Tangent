@@ -15,6 +15,7 @@
     "db:embed": "C:\\Progra~1\\nodejs\\node.exe scripts/embed-backfill.mjs",
     "db:memory": "C:\\Progra~1\\nodejs\\node.exe scripts/rebuild-taste-memory.mjs",
     "db:rate": "C:\\Progra~1\\nodejs\\node.exe scripts/rate-jobs.mjs",
+    "db:calibrate": "C:\\Progra~1\\nodejs\\node.exe scripts/rebuild-calibrations.mjs",
     "inspect:source": "C:\\Progra~1\\nodejs\\node.exe scripts/inspect-source.mjs",
     "start": "C:\\Progra~1\\nodejs\\node.exe node_modules/next/dist/bin/next start",
     "lint": "C:\\Progra~1\\nodejs\\node.exe node_modules/next/dist/bin/next lint"
