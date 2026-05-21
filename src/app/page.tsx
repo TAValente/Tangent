@@ -1,14 +1,11 @@
 import { redirect } from "next/navigation";
 import Script from "next/script";
 import { supabase } from "@/lib/supabase";
-import { interpretReaction } from "@/lib/reaction-interpretation";
-import { memoryPatchesFromInterpretation } from "@/lib/taste-memory";
 import { rateJob } from "@/lib/job-rating";
 import {
   createEmbedding,
   embeddingModel,
   hashContent,
-  interpretationEmbeddingText,
   opportunityEmbeddingText
 } from "@/lib/embeddings";
 
@@ -169,32 +166,6 @@ async function embedOpportunity(opportunity: {
   });
 }
 
-async function embedInterpretation(
-  interpretationId: string,
-  interpretation: {
-    reaction: string;
-    comment?: string | null;
-    positiveSignals: string[];
-    negativeSignals: string[];
-    openQuestions: string[];
-    inferredSummary: string;
-  }
-) {
-  if (!process.env.OPENAI_API_KEY) return;
-
-  const content = interpretationEmbeddingText(interpretation);
-  const contentHash = hashContent(content);
-  const embedding = await createEmbedding(content);
-
-  await supabase.from("reaction_interpretation_embeddings").upsert({
-    interpretation_id: interpretationId,
-    model: embeddingModel,
-    content_hash: contentHash,
-    embedding: vectorLiteral(embedding),
-    updated_at: new Date().toISOString()
-  });
-}
-
 async function latestTasteMemory(limit = 20) {
   const { data } = await supabase
     .from("taste_memory")
@@ -211,7 +182,7 @@ async function upsertJobRating(opportunity: Opportunity, tasteMemory: TasteMemor
     title: opportunity.title,
     company: opportunity.company,
     location: opportunity.location,
-    salary: opportunity.salary,
+    salary: null,
     category: opportunity.category,
     jobType: opportunity.job_type,
     description: opportunity.raw_description,
@@ -229,21 +200,6 @@ async function upsertJobRating(opportunity: Opportunity, tasteMemory: TasteMemor
     questions_to_check: rating.questionsToCheck,
     updated_at: new Date().toISOString()
   });
-}
-
-async function rerateOpenQueue(tasteMemory: TasteMemoryForRating[], reactedOpportunityId: string) {
-  const { data } = await supabase
-    .from("opportunities")
-    .select("*")
-    .is("last_reaction", null)
-    .not("source_url", "is", null)
-    .neq("id", reactedOpportunityId)
-    .order("created_at", { ascending: false })
-    .limit(8);
-
-  for (const opportunity of (data ?? []) as Opportunity[]) {
-    await upsertJobRating(opportunity, tasteMemory);
-  }
 }
 
 async function nextPrioritizedOpportunityId(reactedOpportunityId: string) {
@@ -277,10 +233,12 @@ async function importJobs(formData: FormData) {
   "use server";
 
   const query = String(formData.get("query") ?? "").trim();
-  const location = String(formData.get("location") ?? "").trim();
+  const locationInput = String(formData.get("location") ?? "").trim();
+  const location = locationInput || (process.env.SIGNAL_DEFAULT_LOCATION ?? "").trim();
   const page = Math.max(Number(formData.get("page") ?? 1), 1);
   const limit = Math.min(Math.max(Number(formData.get("limit") ?? 20), 1), 50);
-  const salaryMin = String(formData.get("salaryMin") ?? "").trim();
+  const salaryMinInput = String(formData.get("salaryMin") ?? "").trim();
+  const salaryMin = salaryMinInput || (process.env.SIGNAL_DEFAULT_SALARY_MIN ?? "").trim();
   const country = process.env.ADZUNA_COUNTRY || "us";
   const params = new URLSearchParams({
     app_id: env("ADZUNA_APP_ID"),
@@ -421,12 +379,12 @@ async function reactToJob(formData: FormData) {
 
   if (!id || !value) redirect("/?status=reaction_missing");
 
-  const { data: event } = await supabase.from("opportunity_events").insert({
+  await supabase.from("opportunity_events").insert({
     opportunity_id: id,
     event_type: "reaction",
     value,
     metadata: { title, company, sourceUrl, comment: comment || null }
-  }).select("id").single();
+  });
 
   await supabase
     .from("opportunities")
@@ -436,49 +394,6 @@ async function reactToJob(formData: FormData) {
       last_reacted_at: new Date().toISOString()
     })
     .eq("id", id);
-
-  const { data: opportunity } = await supabase
-    .from("opportunities")
-    .select("*")
-    .eq("id", id)
-    .single();
-
-  const interpretation = await interpretReaction({
-    reaction: value,
-    comment,
-    title,
-    company,
-    description: opportunity?.raw_description
-  });
-
-  const { data: insertedInterpretation } = await supabase.from("reaction_interpretations").insert({
-    opportunity_id: id,
-    event_id: event?.id ?? null,
-    reaction: value,
-    comment: comment || null,
-    positive_signals: interpretation.positiveSignals,
-    negative_signals: interpretation.negativeSignals,
-    open_questions: interpretation.openQuestions,
-    inferred_summary: interpretation.inferredSummary,
-    confidence: interpretation.confidence,
-    provider: interpretation.provider
-  }).select("id").single();
-
-  for (const patch of memoryPatchesFromInterpretation({
-    reaction: value,
-    comment,
-    positiveSignals: interpretation.positiveSignals,
-    negativeSignals: interpretation.negativeSignals,
-    openQuestions: interpretation.openQuestions,
-    inferredSummary: interpretation.inferredSummary
-  })) {
-    await supabase.rpc("upsert_taste_memory", {
-      p_signal: patch.signal,
-      p_direction: patch.direction,
-      p_confidence_delta: patch.confidenceDelta,
-      p_latest_evidence: patch.evidence
-    });
-  }
 
   const { data: rating } = await supabase
     .from("job_ratings")
@@ -496,27 +411,6 @@ async function reactToJob(formData: FormData) {
       rating_confidence: rating.confidence ?? null,
       updated_at: new Date().toISOString()
     });
-  }
-
-  if (opportunity) {
-    try {
-      await embedOpportunity(opportunity as Opportunity);
-      if (insertedInterpretation?.id) {
-        await embedInterpretation(insertedInterpretation.id, {
-          reaction: value,
-          comment,
-          positiveSignals: interpretation.positiveSignals,
-          negativeSignals: interpretation.negativeSignals,
-          openQuestions: interpretation.openQuestions,
-          inferredSummary: interpretation.inferredSummary
-        });
-      }
-      const tasteMemory = await latestTasteMemory();
-      await upsertJobRating(opportunity as Opportunity, tasteMemory);
-      await rerateOpenQueue(tasteMemory, id);
-    } catch (error) {
-      console.warn(`Realtime learning update failed. ${error instanceof Error ? error.message : String(error)}`);
-    }
   }
 
   const nextId = await nextPrioritizedOpportunityId(id);
@@ -629,6 +523,8 @@ export default async function Home({
   const learningSummary = summarizeLearning(tasteMemory, calibrations, corrections);
   const selectedSummary = selected ? cleanSummary(selected) : null;
   const selectedRatingSignals = selectedRating ? primarySignals(selectedRating) : [];
+  const defaultLocation = process.env.SIGNAL_DEFAULT_LOCATION ?? "";
+  const defaultSalaryMin = process.env.SIGNAL_DEFAULT_SALARY_MIN ?? "";
   const reviewPayload = opportunities.map((opportunity) => {
     const rating = ratingByOpportunity.get(opportunity.id);
     return {
@@ -640,6 +536,7 @@ export default async function Home({
       category: opportunity.category,
       jobType: opportunity.job_type,
       salary: opportunity.salary,
+      salaryBasis: opportunity.salary ? `Imported comp basis: ${opportunity.salary}` : null,
       summary: cleanSummary(opportunity),
       description: opportunity.raw_description,
       descriptionLabel: isLikelyTruncated(opportunity.raw_description) ? "Imported description excerpt" : "Description",
@@ -686,6 +583,14 @@ export default async function Home({
           __html: `
 (() => {
   const jobs = new Map((window.__SIGNAL_JOBS__ || []).map((job) => [job.id, job]));
+  const reactionLabels = {
+    skip: "Skip",
+    maybe: "Maybe",
+    cold_apply: "Cold apply",
+    investigate: "Investigate",
+    network_in: "Network in",
+    pursue_hard: "Jump on it"
+  };
   const setText = (id, value) => {
     const element = document.getElementById(id);
     if (element) element.textContent = value || "";
@@ -706,7 +611,7 @@ export default async function Home({
     const meta = document.getElementById("role-meta");
     if (meta) {
       meta.replaceChildren();
-      [job.location, job.category, job.jobType, job.salary ? "Adzuna est. comp: " + job.salary : null]
+      [job.location, job.category, job.jobType, job.salaryBasis]
         .filter(Boolean)
         .forEach((value) => {
           const span = document.createElement("span");
@@ -754,6 +659,10 @@ export default async function Home({
     });
   };
   document.addEventListener("click", (event) => {
+    const reactionButton = event.target.closest(".quick-reaction button[name='reaction']");
+    if (reactionButton && reactionButton.form) {
+      reactionButton.form.dataset.pendingReaction = reactionButton.value;
+    }
     const link = event.target.closest("[data-job-id]");
     if (!link) return;
     const job = jobs.get(link.getAttribute("data-job-id"));
@@ -761,6 +670,26 @@ export default async function Home({
     event.preventDefault();
     history.replaceState(null, "", "#job-" + job.id);
     renderJob(job);
+  });
+  document.addEventListener("submit", (event) => {
+    const form = event.target.closest(".quick-reaction");
+    if (!form) return;
+    const value = form.dataset.pendingReaction || "";
+    const label = reactionLabels[value] || "reaction";
+    const banner = document.getElementById("capture-banner");
+    if (banner) {
+      banner.hidden = false;
+      banner.textContent = "Saving " + label + "...";
+    }
+    const action = document.getElementById("role-action");
+    if (action) {
+      action.textContent = label;
+      action.className = "action reviewed";
+    }
+    form.classList.add("is-saving");
+    form.querySelectorAll("button").forEach((button) => {
+      button.disabled = true;
+    });
   });
   const initialId = location.hash.startsWith("#job-") ? location.hash.slice(5) : null;
   if (initialId && jobs.has(initialId)) renderJob(jobs.get(initialId));
@@ -779,7 +708,7 @@ export default async function Home({
             </label>
             <label>
               Location
-              <input name="location" />
+              <input defaultValue={defaultLocation} name="location" placeholder="Use one geo while training" />
             </label>
             <div className="form-row">
               <label>
@@ -793,7 +722,7 @@ export default async function Home({
             </div>
             <label>
               Salary minimum
-              <input name="salaryMin" />
+              <input defaultValue={defaultSalaryMin} name="salaryMin" placeholder="Minimum comp filter" />
             </label>
             <button>Import jobs</button>
           </form>
@@ -881,7 +810,9 @@ export default async function Home({
         <section className="review">
           {selected ? (
             <>
-              {params.status ? <div className="capture-banner">{statusText(params.status)}</div> : null}
+              <div className="capture-banner" hidden={!params.status} id="capture-banner">
+                {params.status ? statusText(params.status) : ""}
+              </div>
               <div className="review-head">
                 <div>
                   <p className="eyebrow" id="role-company">{selected.company || "Opportunity"}</p>
@@ -896,7 +827,7 @@ export default async function Home({
                 {selected.location ? <span>{selected.location}</span> : null}
                 {selected.category ? <span>{selected.category}</span> : null}
                 {selected.job_type ? <span>{selected.job_type}</span> : null}
-                {selected.salary ? <span>Adzuna est. comp: {selected.salary}</span> : null}
+                {selected.salary ? <span>Imported comp basis: {selected.salary}</span> : null}
               </div>
 
               <p className="summary" id="role-summary" hidden={!selectedSummary}>{selectedSummary}</p>
@@ -1060,12 +991,20 @@ function labelFor(value: string) {
 }
 
 function primarySignals(rating: JobRating) {
-  const preferred = rating.suggested_action === "skip" ? rating.negative_signals : rating.positive_signals;
-  const fallback = rating.suggested_action === "skip" ? rating.positive_signals : rating.negative_signals;
+  const preferred = (rating.suggested_action === "skip" ? rating.negative_signals : rating.positive_signals).filter(
+    (signal) => !isCompSignal(signal)
+  );
+  const fallback = (rating.suggested_action === "skip" ? rating.positive_signals : rating.negative_signals).filter(
+    (signal) => !isCompSignal(signal)
+  );
   return [...preferred.map((label) => ({ label, tone: rating.suggested_action === "skip" ? "risk" : "fit" })),
     ...fallback.map((label) => ({ label, tone: rating.suggested_action === "skip" ? "fit" : "risk" }))]
     .slice(0, 3)
     .map((signal) => ({ ...signal, label: shortenSignal(signal.label) }));
+}
+
+function isCompSignal(signal: string) {
+  return /\b(comp|compensation|salary|pay|wage|range)\b/i.test(signal);
 }
 
 function shortenSignal(signal: string) {

@@ -60,6 +60,7 @@ export async function rateJob(input: JobRatingInput): Promise<JobRating> {
             "The reasoning field must be one sharp sentence under 18 words.",
             "Do not say both sides are possible unless the suggested action is maybe.",
             "If the job description is only a preview, put that in questionsToCheck, not the reasoning.",
+            "Do not judge fit from aggregator compensation estimates; use compensation only when the JD text itself states a credible range.",
             "Your output must help decide whether this deserves user attention right now."
           ].join(" ")
         },
@@ -71,7 +72,6 @@ export async function rateJob(input: JobRatingInput): Promise<JobRating> {
               title: input.title,
               company: input.company,
               location: input.location,
-              salary: input.salary,
               category: input.category,
               jobType: input.jobType,
               descriptionPreview: input.description?.slice(0, 5000)
@@ -102,7 +102,7 @@ export async function rateJob(input: JobRatingInput): Promise<JobRating> {
 }
 
 function heuristicRating(input: JobRatingInput): JobRating {
-  const text = [input.title, input.company, input.location, input.salary, input.description].filter(Boolean).join(" ").toLowerCase();
+  const text = [input.title, input.company, input.location, input.description].filter(Boolean).join(" ").toLowerCase();
   const negativeSignals: string[] = [];
   const positiveSignals: string[] = [];
 

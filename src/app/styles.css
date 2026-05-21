@@ -372,6 +372,10 @@ textarea {
   padding: 12px;
 }
 
+.quick-reaction.is-saving {
+  box-shadow: 0 0 0 2px #bfd6cd inset;
+}
+
 .calibration {
   background: #eef5f1;
   border: 1px solid #bfd6cd;
@@ -461,6 +465,11 @@ textarea {
   color: var(--ink);
   font-weight: 700;
   padding: 8px 11px;
+}
+
+.reaction-grid button:disabled {
+  cursor: wait;
+  opacity: 0.62;
 }
 
 .reaction-grid .green {
