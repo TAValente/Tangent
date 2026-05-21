@@ -86,6 +86,19 @@ type TasteMemoryForRating = {
   evidence_count: number;
 };
 
+type JobPull = {
+  id: string;
+  created_at: string;
+  role_targets: string[];
+  location: string | null;
+  salary_min: number | null;
+  work_mode: string;
+  include_industries: string[];
+  exclude_terms: string[];
+  imported_count: number;
+  rejected_count: number;
+};
+
 const reactions = [
   { value: "skip", label: "Skip", tone: "red" },
   { value: "maybe", label: "Maybe", tone: "yellow" },
@@ -127,6 +140,18 @@ function salary(job: {
   if (typeof job.salary_min === "number") return `From $${Math.round(job.salary_min).toLocaleString()}`;
   if (typeof job.salary_max === "number") return `Up to $${Math.round(job.salary_max).toLocaleString()}`;
   return null;
+}
+
+function listFromForm(value: FormDataEntryValue | null) {
+  return String(value ?? "")
+    .split(/[\n,]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function matchesAny(text: string, terms: string[]) {
+  const haystack = text.toLowerCase();
+  return terms.some((term) => haystack.includes(term.toLowerCase()));
 }
 
 function vectorLiteral(values: number[]) {
@@ -232,60 +257,150 @@ async function nextPrioritizedOpportunityId(reactedOpportunityId: string) {
 async function importJobs(formData: FormData) {
   "use server";
 
-  const query = String(formData.get("query") ?? "").trim();
+  const roleTargets = listFromForm(formData.get("roleTargets"));
+  const queries = roleTargets.length > 0 ? roleTargets : listFromForm(formData.get("query"));
   const locationInput = String(formData.get("location") ?? "").trim();
   const location = locationInput || (process.env.SIGNAL_DEFAULT_LOCATION ?? "").trim();
   const page = Math.max(Number(formData.get("page") ?? 1), 1);
-  const limit = Math.min(Math.max(Number(formData.get("limit") ?? 20), 1), 50);
+  const limit = Math.min(Math.max(Number(formData.get("limit") ?? 10), 1), 30);
   const salaryMinInput = String(formData.get("salaryMin") ?? "").trim();
   const salaryMin = salaryMinInput || (process.env.SIGNAL_DEFAULT_SALARY_MIN ?? "").trim();
+  const workMode = String(formData.get("workMode") ?? "any");
+  const includeIndustries = listFromForm(formData.get("includeIndustries"));
+  const excludeTerms = listFromForm(formData.get("excludeTerms"));
   const country = process.env.ADZUNA_COUNTRY || "us";
-  const params = new URLSearchParams({
-    app_id: env("ADZUNA_APP_ID"),
-    app_key: env("ADZUNA_APP_KEY"),
-    results_per_page: String(limit),
-    "content-type": "application/json"
-  });
 
-  if (query) params.set("what", query);
-  if (location) params.set("where", location);
-  if (salaryMin) params.set("salary_min", salaryMin);
+  if (queries.length === 0) redirect("/?status=pull_missing_targets");
 
-  const response = await fetch(`https://api.adzuna.com/v1/api/jobs/${country}/search/${page}?${params.toString()}`, {
-    headers: { Accept: "application/json" },
-    cache: "no-store"
-  });
+  const { data: pull } = await supabase.from("job_pulls").insert({
+    source: "adzuna",
+    role_targets: queries,
+    location: location || null,
+    salary_min: salaryMin ? Number(salaryMin) : null,
+    work_mode: workMode,
+    include_industries: includeIndustries,
+    exclude_terms: excludeTerms,
+    page,
+    limit_per_target: limit,
+    criteria: {
+      country,
+      roleTargets: queries,
+      location: location || null,
+      salaryMin: salaryMin || null,
+      workMode,
+      includeIndustries,
+      excludeTerms
+    }
+  }).select("id").single();
 
-  if (!response.ok) redirect("/?status=import_failed");
+  if (!pull?.id) redirect("/?status=pull_failed");
 
-  const payload = (await response.json()) as {
-    results?: Array<{
-      id?: string;
-      title?: string;
-      company?: { display_name?: string };
-      location?: { display_name?: string; area?: string[] };
-      redirect_url?: string;
-      description?: string;
-      category?: { label?: string; tag?: string };
-      contract_time?: string;
-      contract_type?: string;
-      salary_min?: number;
-      salary_max?: number;
-      created?: string;
-    }>;
-  };
+  const allJobs: Array<{
+    id?: string;
+    title?: string;
+    company?: { display_name?: string };
+    location?: { display_name?: string; area?: string[] };
+    redirect_url?: string;
+    description?: string;
+    category?: { label?: string; tag?: string };
+    contract_time?: string;
+    contract_type?: string;
+    salary_min?: number;
+    salary_max?: number;
+    created?: string;
+    target?: string;
+  }> = [];
 
-  const rows =
-    payload.results?.filter((job) => Boolean(job.redirect_url)).map((job) => ({
+  for (const query of queries) {
+    const params = new URLSearchParams({
+      app_id: env("ADZUNA_APP_ID"),
+      app_key: env("ADZUNA_APP_KEY"),
+      results_per_page: String(limit),
+      "content-type": "application/json"
+    });
+
+    params.set("what", query);
+    if (location) params.set("where", location);
+    if (salaryMin) params.set("salary_min", salaryMin);
+
+    const response = await fetch(`https://api.adzuna.com/v1/api/jobs/${country}/search/${page}?${params.toString()}`, {
+      headers: { Accept: "application/json" },
+      cache: "no-store"
+    });
+
+    if (!response.ok) continue;
+
+    const payload = (await response.json()) as {
+      results?: Array<{
+        id?: string;
+        title?: string;
+        company?: { display_name?: string };
+        location?: { display_name?: string; area?: string[] };
+        redirect_url?: string;
+        description?: string;
+        category?: { label?: string; tag?: string };
+        contract_time?: string;
+        contract_type?: string;
+        salary_min?: number;
+        salary_max?: number;
+        created?: string;
+      }>;
+    };
+
+    allJobs.push(...((payload.results ?? []).map((job) => ({ ...job, target: query }))));
+  }
+
+  let rejectedCount = 0;
+  const seen = new Set<string>();
+  const rows = allJobs.flatMap((job) => {
+    const sourceUrl = job.redirect_url || null;
+    const externalId = job.id || sourceUrl || `${job.company?.display_name}-${job.title}`;
+    const text = [
+      job.title,
+      job.company?.display_name,
+      job.description,
+      job.category?.label,
+      job.category?.tag,
+      job.location?.display_name,
+      job.contract_time,
+      job.contract_type
+    ].filter(Boolean).join(" ");
+    const dedupeKey = `adzuna::${externalId}`;
+    const industryText = [job.category?.label, job.category?.tag, job.description].filter(Boolean).join(" ");
+
+    if (!sourceUrl || seen.has(dedupeKey)) {
+      rejectedCount += 1;
+      return [];
+    }
+    seen.add(dedupeKey);
+
+    if (excludeTerms.length > 0 && matchesAny(text, excludeTerms)) {
+      rejectedCount += 1;
+      return [];
+    }
+    if (includeIndustries.length > 0 && !matchesAny(industryText, includeIndustries)) {
+      rejectedCount += 1;
+      return [];
+    }
+    if (workMode === "remote" && !matchesAny(text, ["remote"])) {
+      rejectedCount += 1;
+      return [];
+    }
+    if (workMode === "hybrid" && !matchesAny(text, ["hybrid", "remote"])) {
+      rejectedCount += 1;
+      return [];
+    }
+
+    return [{
       title: job.title || "Untitled role",
       company: job.company?.display_name || null,
-      source_url: job.redirect_url || null,
+      source_url: sourceUrl,
       raw_description: job.description || "No description provided.",
       summary: (job.description || "No description provided.").slice(0, 280),
       recommended_action: "unreviewed",
-      recommendation_reasoning: "Imported from Adzuna for manual reaction.",
+      recommendation_reasoning: "Imported from a Signal pull for manual reaction.",
       external_source: "adzuna",
-      external_id: job.id || job.redirect_url || `${job.company?.display_name}-${job.title}`,
+      external_id: externalId,
       location: job.location?.display_name || job.location?.area?.join(", ") || null,
       salary: salary(job),
       category: job.category?.label || job.category?.tag || null,
@@ -293,6 +408,8 @@ async function importJobs(formData: FormData) {
       published_at: job.created || null,
       normalized: {
         source: "adzuna",
+        pullId: pull.id,
+        matchedTarget: job.target ?? null,
         category: job.category ?? null,
         contractTime: job.contract_time ?? null,
         contractType: job.contract_type ?? null,
@@ -300,7 +417,8 @@ async function importJobs(formData: FormData) {
         salaryMax: job.salary_max ?? null,
         location: job.location ?? null
       }
-    })) ?? [];
+    }];
+  });
 
   if (rows.length > 0) {
     await supabase.from("opportunities").upsert(rows, {
@@ -315,7 +433,13 @@ async function importJobs(formData: FormData) {
         .select("*")
         .eq("external_source", "adzuna")
         .in("external_id", externalIds)
-        .limit(20);
+        .limit(50);
+      await supabase.from("job_pull_items").upsert(
+        (importedOpportunities ?? []).map((opportunity) => ({
+          pull_id: pull.id,
+          opportunity_id: opportunity.id
+        }))
+      );
       const tasteMemory = await latestTasteMemory();
       for (const opportunity of (importedOpportunities ?? []) as Opportunity[]) {
         await embedOpportunity(opportunity);
@@ -325,6 +449,14 @@ async function importJobs(formData: FormData) {
       console.warn(`Import learning update failed. ${error instanceof Error ? error.message : String(error)}`);
     }
   }
+
+  await supabase
+    .from("job_pulls")
+    .update({
+      imported_count: rows.length,
+      rejected_count: rejectedCount
+    })
+    .eq("id", pull.id);
 
   redirect(`/?status=imported_${rows.length}`);
 }
@@ -452,7 +584,8 @@ export default async function Home({
     { data: ratingsData },
     { data: correctionsData },
     { data: calibrationsData },
-    { data: tasteMemoryData }
+    { data: tasteMemoryData },
+    { data: pullsData }
   ] = await Promise.all([
     supabase
       .from("opportunities")
@@ -482,7 +615,12 @@ export default async function Home({
       .select("id,signal,direction,evidence_count,confidence")
       .eq("status", "active")
       .order("confidence", { ascending: false })
-      .limit(8)
+      .limit(8),
+    supabase
+      .from("job_pulls")
+      .select("id,created_at,role_targets,location,salary_min,work_mode,include_industries,exclude_terms,imported_count,rejected_count")
+      .order("created_at", { ascending: false })
+      .limit(5)
   ]);
 
   const opportunities = (data ?? []) as Opportunity[];
@@ -491,6 +629,7 @@ export default async function Home({
   const corrections = (correctionsData ?? []) as InterpretationCorrection[];
   const calibrations = (calibrationsData ?? []) as RatingCalibration[];
   const tasteMemory = (tasteMemoryData ?? []) as TasteMemory[];
+  const recentPulls = (pullsData ?? []) as JobPull[];
   const selected = opportunities.find((opportunity) => opportunity.id === params.job) ?? opportunities[0];
   const selectedInterpretation = selected
     ? interpretations.find((interpretation) => interpretation.opportunity_id === selected.id)
@@ -767,18 +906,51 @@ export default async function Home({
         }}
       />
 
-      <details className="import-drawer">
-        <summary>Add jobs</summary>
+      <details className="import-drawer" open>
+        <summary>New pull</summary>
         <div className="import-grid">
-          <form action={importJobs}>
-            <h2>Import</h2>
+          <form action={importJobs} className="pull-form">
+            <h2>Target</h2>
             <label>
-              Search
-              <input name="query" />
+              Role targets
+              <textarea
+                defaultValue={"strategy\nbusiness operations\ncorporate development"}
+                name="roleTargets"
+                placeholder="One search target per line"
+                rows={4}
+              />
+            </label>
+            <div className="form-row">
+              <label>
+                Location
+                <input defaultValue={defaultLocation} name="location" placeholder="Use one geo while training" />
+              </label>
+              <label>
+                Minimum comp
+                <input defaultValue={defaultSalaryMin} name="salaryMin" placeholder="e.g. 175000" />
+              </label>
+            </div>
+            <label>
+              Work mode
+              <select defaultValue="any" name="workMode">
+                <option value="any">Any</option>
+                <option value="remote">Remote only</option>
+                <option value="hybrid">Hybrid or remote</option>
+                <option value="onsite">On-site okay</option>
+              </select>
             </label>
             <label>
-              Location
-              <input defaultValue={defaultLocation} name="location" placeholder="Use one geo while training" />
+              Industry focus
+              <textarea name="includeIndustries" placeholder="Optional: software, fintech, AI" rows={2} />
+            </label>
+            <label>
+              Hard excludes
+              <textarea
+                defaultValue={"staffing agency\ntemporary\nhourly\nassistant"}
+                name="excludeTerms"
+                placeholder="One term per line"
+                rows={4}
+              />
             </label>
             <div className="form-row">
               <label>
@@ -786,15 +958,11 @@ export default async function Home({
                 <input defaultValue="1" min="1" name="page" type="number" />
               </label>
               <label>
-                Limit
-                <input defaultValue="20" max="50" min="1" name="limit" type="number" />
+                Per target
+                <input defaultValue="10" max="30" min="1" name="limit" type="number" />
               </label>
             </div>
-            <label>
-              Salary minimum
-              <input defaultValue={defaultSalaryMin} name="salaryMin" placeholder="Minimum comp filter" />
-            </label>
-            <button>Import jobs</button>
+            <button>Pull jobs</button>
           </form>
 
           <form action={addManualJob}>
@@ -813,6 +981,20 @@ export default async function Home({
             </label>
             <button>Save pasted job</button>
           </form>
+          <section className="pull-history">
+            <h2>Past pulls</h2>
+            {recentPulls.length === 0 ? <p className="muted">No pull history yet.</p> : null}
+            {recentPulls.map((pull) => (
+              <div className="pull-row" key={pull.id}>
+                <strong>{pull.role_targets.join(", ") || "Untitled pull"}</strong>
+                <span>
+                  {pull.location || "Any geo"} · {pull.salary_min ? `$${pull.salary_min.toLocaleString()}+` : "No comp floor"} ·{" "}
+                  {pull.work_mode}
+                </span>
+                <span>{pull.imported_count} imported, {pull.rejected_count} filtered out</span>
+              </div>
+            ))}
+          </section>
         </div>
       </details>
 
@@ -1168,6 +1350,8 @@ function statusText(status: string) {
   if (status.startsWith("imported_")) return `Imported ${status.replace("imported_", "")} jobs.`;
   if (status.startsWith("reacted_")) return `Saved: ${labelFor(status.replace("reacted_", ""))}.`;
   if (status.startsWith("corrected_")) return `Correction saved: ${correctionLabel(status.replace("corrected_", ""))}.`;
+  if (status === "pull_missing_targets") return "Add at least one role target before pulling jobs.";
+  if (status === "pull_failed") return "Could not save this pull.";
   if (status === "saved") return "Saved pasted job.";
   if (status === "import_failed") return "Import failed.";
   if (status === "correction_missing") return "Correction was missing required data.";

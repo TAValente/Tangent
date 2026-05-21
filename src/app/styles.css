@@ -214,8 +214,34 @@ textarea {
   border-radius: 8px;
   display: grid;
   gap: 18px;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(340px, 1.2fr) minmax(280px, 0.9fr) minmax(260px, 0.9fr);
   padding: 18px;
+}
+
+.pull-form {
+  display: grid;
+  gap: 0;
+}
+
+.pull-history {
+  border-left: 1px solid var(--line);
+  padding-left: 18px;
+}
+
+.pull-row {
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  gap: 4px;
+  padding: 10px 0;
+}
+
+.pull-row strong {
+  font-size: 13px;
+}
+
+.pull-row span {
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .queue {
