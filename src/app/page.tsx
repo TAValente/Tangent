@@ -1,18 +1,17 @@
-"use client";
-
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { redirect } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import { interpretReaction } from "@/lib/reaction-interpretation";
+import { memoryPatchesFromInterpretation } from "@/lib/taste-memory";
+
+export const dynamic = "force-dynamic";
 
 type Opportunity = {
   id: string;
-  created_at: string;
   title: string;
   company: string | null;
   source_url: string | null;
   raw_description: string;
   summary: string | null;
-  recommended_action: string | null;
-  recommendation_reasoning: string | null;
   location: string | null;
   salary: string | null;
   category: string | null;
@@ -20,6 +19,38 @@ type Opportunity = {
   last_reaction: string | null;
   last_reaction_comment: string | null;
   last_reacted_at: string | null;
+};
+
+type ReactionInterpretation = {
+  id: string;
+  opportunity_id: string;
+  reaction: string;
+  comment: string | null;
+  positive_signals: string[];
+  negative_signals: string[];
+  open_questions: string[];
+  inferred_summary: string;
+  confidence: number;
+  provider: string;
+};
+
+type JobRating = {
+  opportunity_id: string;
+  provider: string;
+  suggested_action: string;
+  confidence: number;
+  reasoning: string;
+  positive_signals: string[];
+  negative_signals: string[];
+  questions_to_check: string[];
+};
+
+type TasteMemory = {
+  id: string;
+  signal: string;
+  direction: string;
+  evidence_count: number;
+  confidence: number;
 };
 
 const reactions = [
@@ -31,165 +62,255 @@ const reactions = [
   { value: "pursue_hard", label: "Jump on it", tone: "green" }
 ];
 
-export default function Home() {
-  const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [comment, setComment] = useState("");
-  const [status, setStatus] = useState("");
-  const [importSearch, setImportSearch] = useState("");
-  const [importLocation, setImportLocation] = useState("");
-  const [importLimit, setImportLimit] = useState(20);
-  const [importPage, setImportPage] = useState(1);
-  const [salaryMin, setSalaryMin] = useState("");
-  const [manualText, setManualText] = useState("");
-  const [manualTitle, setManualTitle] = useState("");
-  const [manualCompany, setManualCompany] = useState("");
-  const [isBusy, setIsBusy] = useState(false);
+function env(name: string) {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is not configured.`);
+  return value;
+}
 
-  const selected = useMemo(
-    () => opportunities.find((opportunity) => opportunity.id === selectedId) ?? opportunities[0],
-    [opportunities, selectedId]
-  );
-
-  const unreviewedCount = opportunities.filter((opportunity) => !opportunity.last_reaction).length;
-
-  useEffect(() => {
-    void loadOpportunities();
-  }, []);
-
-  useEffect(() => {
-    setComment(selected?.last_reaction_comment ?? "");
-  }, [selected?.id, selected?.last_reaction_comment]);
-
-  async function loadOpportunities() {
-    const { data, error } = await supabase
-      .from("opportunities")
-      .select("*")
-      .order("last_reacted_at", { ascending: true, nullsFirst: true })
-      .order("created_at", { ascending: false });
-
-    if (error) {
-      setStatus(error.message);
-      return;
-    }
-
-    const rows = (data ?? []) as Opportunity[];
-    setOpportunities(rows);
-    setSelectedId((current) => current ?? rows[0]?.id ?? null);
+function salary(job: {
+  salary_min?: number;
+  salary_max?: number;
+}) {
+  if (typeof job.salary_min === "number" && typeof job.salary_max === "number") {
+    return `$${Math.round(job.salary_min).toLocaleString()} - $${Math.round(job.salary_max).toLocaleString()}`;
   }
+  if (typeof job.salary_min === "number") return `From $${Math.round(job.salary_min).toLocaleString()}`;
+  if (typeof job.salary_max === "number") return `Up to $${Math.round(job.salary_max).toLocaleString()}`;
+  return null;
+}
 
-  async function importJobs(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setIsBusy(true);
-    setStatus("Importing jobs...");
+async function importJobs(formData: FormData) {
+  "use server";
 
-    try {
-      const response = await fetch("/api/import/adzuna", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          query: importSearch,
-          location: importLocation,
-          page: importPage,
-          limit: importLimit,
-          salaryMin
-        })
-      });
+  const query = String(formData.get("query") ?? "").trim();
+  const location = String(formData.get("location") ?? "").trim();
+  const page = Math.max(Number(formData.get("page") ?? 1), 1);
+  const limit = Math.min(Math.max(Number(formData.get("limit") ?? 20), 1), 50);
+  const salaryMin = String(formData.get("salaryMin") ?? "").trim();
+  const country = process.env.ADZUNA_COUNTRY || "us";
+  const params = new URLSearchParams({
+    app_id: env("ADZUNA_APP_ID"),
+    app_key: env("ADZUNA_APP_KEY"),
+    results_per_page: String(limit),
+    "content-type": "application/json"
+  });
 
-      const result = (await response.json()) as { imported?: number; total?: number | null; error?: string };
-      if (!response.ok) throw new Error(result.error || "Import failed.");
-      setStatus(`Imported ${result.imported ?? 0} jobs from Adzuna${result.total ? ` (${result.total} matched)` : ""}.`);
-      await loadOpportunities();
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Import failed.");
-    } finally {
-      setIsBusy(false);
-    }
-  }
+  if (query) params.set("what", query);
+  if (location) params.set("where", location);
+  if (salaryMin) params.set("salary_min", salaryMin);
 
-  async function addManualJob(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setIsBusy(true);
-    setStatus("Saving pasted job...");
+  const response = await fetch(`https://api.adzuna.com/v1/api/jobs/${country}/search/${page}?${params.toString()}`, {
+    headers: { Accept: "application/json" },
+    cache: "no-store"
+  });
 
-    const { data, error } = await supabase
-      .from("opportunities")
-      .insert({
-        title: manualTitle,
-        company: manualCompany || null,
-        raw_description: manualText,
-        summary: manualText.slice(0, 280),
-        recommended_action: "unreviewed",
-        recommendation_reasoning: "Added manually for reaction.",
-        normalized: { source: "manual" }
-      })
-      .select()
-      .single();
+  if (!response.ok) redirect("/?status=import_failed");
 
-    setIsBusy(false);
+  const payload = (await response.json()) as {
+    results?: Array<{
+      id?: string;
+      title?: string;
+      company?: { display_name?: string };
+      location?: { display_name?: string; area?: string[] };
+      redirect_url?: string;
+      description?: string;
+      category?: { label?: string; tag?: string };
+      contract_time?: string;
+      contract_type?: string;
+      salary_min?: number;
+      salary_max?: number;
+      created?: string;
+    }>;
+  };
 
-    if (error) {
-      setStatus(error.message);
-      return;
-    }
+  const rows =
+    payload.results?.map((job) => ({
+      title: job.title || "Untitled role",
+      company: job.company?.display_name || null,
+      source_url: job.redirect_url || null,
+      raw_description: job.description || "No description provided.",
+      summary: (job.description || "No description provided.").slice(0, 280),
+      recommended_action: "unreviewed",
+      recommendation_reasoning: "Imported from Adzuna for manual reaction.",
+      external_source: "adzuna",
+      external_id: job.id || job.redirect_url || `${job.company?.display_name}-${job.title}`,
+      location: job.location?.display_name || job.location?.area?.join(", ") || null,
+      salary: salary(job),
+      category: job.category?.label || job.category?.tag || null,
+      job_type: [job.contract_time, job.contract_type].filter(Boolean).join(", ") || null,
+      published_at: job.created || null,
+      normalized: {
+        source: "adzuna",
+        category: job.category ?? null,
+        contractTime: job.contract_time ?? null,
+        contractType: job.contract_type ?? null,
+        salaryMin: job.salary_min ?? null,
+        salaryMax: job.salary_max ?? null,
+        location: job.location ?? null
+      }
+    })) ?? [];
 
-    setManualTitle("");
-    setManualCompany("");
-    setManualText("");
-    setOpportunities([data as Opportunity, ...opportunities]);
-    setSelectedId((data as Opportunity).id);
-    setStatus("Saved pasted job.");
-  }
-
-  async function react(value: string) {
-    if (!selected) return;
-    setIsBusy(true);
-    setStatus("Saving reaction...");
-
-    const metadata = {
-      title: selected.title,
-      company: selected.company,
-      sourceUrl: selected.source_url
-    };
-
-    const eventInsert = supabase.from("opportunity_events").insert({
-      opportunity_id: selected.id,
-      event_type: "reaction",
-      value,
-      metadata: { ...metadata, comment }
+  if (rows.length > 0) {
+    await supabase.from("opportunities").upsert(rows, {
+      onConflict: "external_source,external_id",
+      ignoreDuplicates: true
     });
-
-    const opportunityUpdate = supabase
-      .from("opportunities")
-      .update({
-        last_reaction: value,
-        last_reaction_comment: comment || null,
-        last_reacted_at: new Date().toISOString()
-      })
-      .eq("id", selected.id)
-      .select()
-      .single();
-
-    const [{ error: eventError }, { data, error: updateError }] = await Promise.all([eventInsert, opportunityUpdate]);
-    setIsBusy(false);
-
-    if (eventError || updateError) {
-      setStatus(eventError?.message || updateError?.message || "Could not save reaction.");
-      return;
-    }
-
-    const updated = data as Opportunity;
-    const nextRows = opportunities.map((opportunity) => (opportunity.id === updated.id ? updated : opportunity));
-    setOpportunities(nextRows);
-    setStatus(`Saved: ${labelFor(value)}.`);
-
-    const currentIndex = nextRows.findIndex((opportunity) => opportunity.id === updated.id);
-    const nextUnreviewed =
-      nextRows.slice(currentIndex + 1).find((opportunity) => !opportunity.last_reaction) ??
-      nextRows.find((opportunity) => !opportunity.last_reaction);
-
-    setSelectedId(nextUnreviewed?.id ?? updated.id);
   }
+
+  redirect(`/?status=imported_${rows.length}`);
+}
+
+async function addManualJob(formData: FormData) {
+  "use server";
+
+  const title = String(formData.get("title") ?? "").trim();
+  const company = String(formData.get("company") ?? "").trim();
+  const rawDescription = String(formData.get("rawDescription") ?? "").trim();
+
+  if (!title || !rawDescription) redirect("/?status=manual_missing");
+
+  const { data } = await supabase
+    .from("opportunities")
+    .insert({
+      title,
+      company: company || null,
+      raw_description: rawDescription,
+      summary: rawDescription.slice(0, 280),
+      recommended_action: "unreviewed",
+      recommendation_reasoning: "Added manually for reaction.",
+      normalized: { source: "manual" },
+      external_source: "manual",
+      external_id: crypto.randomUUID()
+    })
+    .select("id")
+    .single();
+
+  redirect(data?.id ? `/?job=${data.id}&status=saved` : "/?status=saved");
+}
+
+async function reactToJob(formData: FormData) {
+  "use server";
+
+  const id = String(formData.get("id") ?? "");
+  const value = String(formData.get("reaction") ?? "");
+  const comment = String(formData.get("comment") ?? "").trim();
+  const title = String(formData.get("title") ?? "");
+  const company = String(formData.get("company") ?? "");
+  const sourceUrl = String(formData.get("sourceUrl") ?? "");
+
+  if (!id || !value) redirect("/?status=reaction_missing");
+
+  const { data: event } = await supabase.from("opportunity_events").insert({
+    opportunity_id: id,
+    event_type: "reaction",
+    value,
+    metadata: { title, company, sourceUrl, comment: comment || null }
+  }).select("id").single();
+
+  await supabase
+    .from("opportunities")
+    .update({
+      last_reaction: value,
+      last_reaction_comment: comment || null,
+      last_reacted_at: new Date().toISOString()
+    })
+    .eq("id", id);
+
+  const { data: opportunity } = await supabase
+    .from("opportunities")
+    .select("raw_description")
+    .eq("id", id)
+    .single();
+
+  const interpretation = await interpretReaction({
+    reaction: value,
+    comment,
+    title,
+    company,
+    description: opportunity?.raw_description
+  });
+
+  await supabase.from("reaction_interpretations").insert({
+    opportunity_id: id,
+    event_id: event?.id ?? null,
+    reaction: value,
+    comment: comment || null,
+    positive_signals: interpretation.positiveSignals,
+    negative_signals: interpretation.negativeSignals,
+    open_questions: interpretation.openQuestions,
+    inferred_summary: interpretation.inferredSummary,
+    confidence: interpretation.confidence,
+    provider: interpretation.provider
+  });
+
+  for (const patch of memoryPatchesFromInterpretation({
+    reaction: value,
+    comment,
+    positiveSignals: interpretation.positiveSignals,
+    negativeSignals: interpretation.negativeSignals,
+    openQuestions: interpretation.openQuestions,
+    inferredSummary: interpretation.inferredSummary
+  })) {
+    await supabase.rpc("upsert_taste_memory", {
+      p_signal: patch.signal,
+      p_direction: patch.direction,
+      p_confidence_delta: patch.confidenceDelta,
+      p_latest_evidence: patch.evidence
+    });
+  }
+
+  const { data: next } = await supabase
+    .from("opportunities")
+    .select("id")
+    .is("last_reaction", null)
+    .neq("id", id)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  redirect(`/?job=${next?.id ?? id}&status=reacted_${value}`);
+}
+
+export default async function Home({
+  searchParams
+}: {
+  searchParams: Promise<{ job?: string; status?: string }>;
+}) {
+  const params = await searchParams;
+  const { data } = await supabase
+    .from("opportunities")
+    .select("*")
+    .order("last_reacted_at", { ascending: true, nullsFirst: true })
+    .order("created_at", { ascending: false });
+  const { data: interpretationsData } = await supabase
+    .from("reaction_interpretations")
+    .select("*")
+    .order("created_at", { ascending: false });
+  const { data: ratingsData } = await supabase.from("job_ratings").select("*");
+  const { data: tasteMemoryData } = await supabase
+    .from("taste_memory")
+    .select("*")
+    .eq("status", "active")
+    .order("confidence", { ascending: false })
+    .limit(8);
+
+  const opportunities = (data ?? []) as Opportunity[];
+  const interpretations = (interpretationsData ?? []) as ReactionInterpretation[];
+  const ratings = (ratingsData ?? []) as JobRating[];
+  const tasteMemory = (tasteMemoryData ?? []) as TasteMemory[];
+  const selected = opportunities.find((opportunity) => opportunity.id === params.job) ?? opportunities[0];
+  const selectedInterpretation = selected
+    ? interpretations.find((interpretation) => interpretation.opportunity_id === selected.id)
+    : undefined;
+  const selectedRating = selected ? ratings.find((rating) => rating.opportunity_id === selected.id) : undefined;
+  const patterns = summarizePatterns(interpretations);
+  const unreviewed = opportunities.filter((opportunity) => !opportunity.last_reaction);
+  const todos = opportunities.filter((opportunity) => isTodoReaction(opportunity.last_reaction));
+  const maybeLater = opportunities.filter((opportunity) => opportunity.last_reaction === "maybe");
+  const skipped = opportunities.filter((opportunity) => opportunity.last_reaction === "skip");
+  const unreviewedCount = unreviewed.length;
+  const todoCount = todos.length;
 
   return (
     <main className="shell">
@@ -198,146 +319,214 @@ export default function Home() {
           <p className="eyebrow">Signal</p>
           <h1>Review real opportunities</h1>
         </div>
-        <div className="mode">{unreviewedCount} unreviewed</div>
+        <div className="topbar-metrics">
+          <div className="mode">{unreviewedCount} unreviewed</div>
+          <div className="mode action-count">{todoCount} to-do</div>
+        </div>
       </section>
 
       <section className="workspace review-workspace">
         <aside className="source-panel">
-          <form onSubmit={importJobs}>
+          <form action={importJobs}>
             <h2>Import jobs</h2>
             <label>
               Search
-              <input value={importSearch} onChange={(event) => setImportSearch(event.target.value)} />
+              <input name="query" />
             </label>
             <label>
               Location
-              <input value={importLocation} onChange={(event) => setImportLocation(event.target.value)} />
+              <input name="location" />
             </label>
             <div className="form-row">
               <label>
                 Page
-                <input
-                  min={1}
-                  type="number"
-                  value={importPage}
-                  onChange={(event) => setImportPage(Number(event.target.value))}
-                />
+                <input defaultValue="1" min="1" name="page" type="number" />
               </label>
               <label>
                 Limit
-                <input
-                  max={50}
-                  min={1}
-                  type="number"
-                  value={importLimit}
-                  onChange={(event) => setImportLimit(Number(event.target.value))}
-                />
+                <input defaultValue="20" max="50" min="1" name="limit" type="number" />
               </label>
             </div>
             <label>
               Salary minimum
-              <input value={salaryMin} onChange={(event) => setSalaryMin(event.target.value)} />
+              <input name="salaryMin" />
             </label>
-            <button disabled={isBusy}>Import jobs</button>
+            <button>Import jobs</button>
           </form>
 
-          <form onSubmit={addManualJob}>
+          <form action={addManualJob}>
             <h2>Paste one</h2>
             <label>
               Role
-              <input value={manualTitle} onChange={(event) => setManualTitle(event.target.value)} required />
+              <input name="title" required />
             </label>
             <label>
               Company
-              <input value={manualCompany} onChange={(event) => setManualCompany(event.target.value)} />
+              <input name="company" />
             </label>
             <label>
               Description
-              <textarea
-                value={manualText}
-                onChange={(event) => setManualText(event.target.value)}
-                required
-                rows={8}
-              />
+              <textarea name="rawDescription" required rows={8} />
             </label>
-            <button disabled={isBusy}>Save pasted job</button>
+            <button>Save pasted job</button>
           </form>
-          {status ? <p className="status">{status}</p> : null}
+          {params.status ? <p className="status">{statusText(params.status)}</p> : null}
+          <section className="patterns-panel">
+            <h2>Patterns</h2>
+            {patterns.length === 0 ? <p className="muted">React to jobs to start building signal memory.</p> : null}
+            {patterns.map((pattern) => (
+              <div className="pattern" key={pattern.label}>
+                <strong>{pattern.label}</strong>
+                <span>{pattern.count} mentions</span>
+              </div>
+            ))}
+          </section>
+          <section className="patterns-panel">
+            <h2>Taste memory</h2>
+            {tasteMemory.length === 0 ? <p className="muted">No durable memory yet.</p> : null}
+            {tasteMemory.map((memory) => (
+              <div className="pattern" key={memory.id}>
+                <strong>{memory.signal}</strong>
+                <span>
+                  {memory.direction} · {memory.evidence_count} evidence · {Math.round(memory.confidence * 100)}%
+                </span>
+              </div>
+            ))}
+          </section>
         </aside>
 
         <aside className="queue">
           <h2>Queue</h2>
           {opportunities.length === 0 ? <p className="muted">Import or paste jobs to begin.</p> : null}
-          {opportunities.map((opportunity) => (
-            <button
-              className={opportunity.id === selected?.id ? "queue-item active" : "queue-item"}
-              key={opportunity.id}
-              onClick={() => setSelectedId(opportunity.id)}
-            >
-              <strong>{opportunity.title}</strong>
-              <span>{opportunity.company || "Unknown company"}</span>
-              <em>{opportunity.last_reaction ? labelFor(opportunity.last_reaction) : "Unreviewed"}</em>
-            </button>
+          {unreviewed.length > 0 ? <p className="queue-section">Unreviewed</p> : null}
+          {unreviewed.map((opportunity) => (
+            <QueueItem key={opportunity.id} opportunity={opportunity} selectedId={selected?.id} />
+          ))}
+          {todos.length > 0 ? <p className="queue-section todo-section">To-do</p> : null}
+          {todos.map((opportunity) => (
+            <QueueItem key={opportunity.id} opportunity={opportunity} selectedId={selected?.id} />
+          ))}
+          {maybeLater.length > 0 ? <p className="queue-section reviewed-section">Maybe later</p> : null}
+          {maybeLater.map((opportunity) => (
+            <QueueItem key={opportunity.id} opportunity={opportunity} selectedId={selected?.id} />
+          ))}
+          {skipped.length > 0 ? <p className="queue-section reviewed-section">Skipped</p> : null}
+          {skipped.map((opportunity) => (
+            <QueueItem key={opportunity.id} opportunity={opportunity} selectedId={selected?.id} />
           ))}
         </aside>
 
         <section className="review">
           {selected ? (
             <>
+              {params.status ? <div className="capture-banner">{statusText(params.status)}</div> : null}
               <div className="review-head">
                 <div>
                   <p className="eyebrow">{selected.company || "Opportunity"}</p>
                   <h2>{selected.title}</h2>
                 </div>
-                <div className={selected.last_reaction ? "action reviewed" : "action"}>{selected.last_reaction ? labelFor(selected.last_reaction) : "Unreviewed"}</div>
+                <div className={selected.last_reaction ? "action reviewed" : "action"}>
+                  {selected.last_reaction ? labelFor(selected.last_reaction) : "Unreviewed"}
+                </div>
               </div>
 
               <div className="meta">
                 {selected.location ? <span>{selected.location}</span> : null}
                 {selected.category ? <span>{selected.category}</span> : null}
                 {selected.job_type ? <span>{selected.job_type}</span> : null}
-                {selected.salary ? <span>{selected.salary}</span> : null}
-                {selected.source_url ? (
-                  <a href={selected.source_url} rel="noreferrer" target="_blank">
-                    Source
-                  </a>
-                ) : null}
+                {selected.salary ? <span>Adzuna est. comp: {selected.salary}</span> : null}
               </div>
 
               <p className="summary">{selected.summary}</p>
 
-              <label>
-                Reaction comment
-                <textarea
-                  value={comment}
-                  onChange={(event) => setComment(event.target.value)}
-                  placeholder="What made this worth skipping, investigating, or chasing?"
-                  rows={4}
-                />
-              </label>
+              {selectedRating ? (
+                <section className="job-rating-panel">
+                  <h3>Signal pre-rating</h3>
+                  <p>
+                    Suggested action: <strong>{labelFor(selectedRating.suggested_action)}</strong> ·{" "}
+                    {Math.round(selectedRating.confidence * 100)}% confidence
+                  </p>
+                  <p>{selectedRating.reasoning}</p>
+                  <div className="interpretation-grid">
+                    <SignalList title="Why it may fit" items={selectedRating.positive_signals} />
+                    <SignalList title="Risks" items={selectedRating.negative_signals} />
+                    <SignalList title="Check in source JD" items={selectedRating.questions_to_check} />
+                  </div>
+                  <p className="muted">Powered by: {selectedRating.provider === "openai" ? "OpenAI" : "local heuristic"}</p>
+                </section>
+              ) : null}
 
-              <div className="reaction-grid">
-                {reactions.map((reaction) => (
-                  <button
-                    className={`reaction ${reaction.tone}`}
-                    disabled={isBusy}
-                    key={reaction.value}
-                    onClick={() => void react(reaction.value)}
-                  >
-                    {reaction.label}
-                  </button>
-                ))}
-              </div>
+              {selected.source_url ? (
+                <a className="source-cta" href={selected.source_url} rel="noreferrer" target="_blank">
+                  Open full JD
+                </a>
+              ) : (
+                <p className="source-warning">No source URL available. This job should not be reviewed.</p>
+              )}
 
-              <details>
-                <summary>Full description</summary>
+              {selected.last_reaction ? (
+                <section className="captured-feedback">
+                  <h3>Feedback captured</h3>
+                  <p>
+                    <strong>{labelFor(selected.last_reaction)}</strong>
+                    {selected.last_reacted_at ? ` saved ${formatTimestamp(selected.last_reacted_at)}` : " saved"}
+                  </p>
+                  {selected.last_reaction_comment ? <blockquote>{selected.last_reaction_comment}</blockquote> : null}
+                </section>
+              ) : null}
+
+              {selectedInterpretation ? (
+                <section className="interpretation-panel">
+                  <h3>Signal interpretation</h3>
+                  <p>{selectedInterpretation.inferred_summary}</p>
+                  <div className="interpretation-grid">
+                    <SignalList title="Positive signals" items={selectedInterpretation.positive_signals} />
+                    <SignalList title="Negative signals" items={selectedInterpretation.negative_signals} />
+                    <SignalList title="Open questions" items={selectedInterpretation.open_questions} />
+                  </div>
+                  <p className="muted">Confidence: {Math.round(selectedInterpretation.confidence * 100)}%</p>
+                  <p className="muted">Powered by: {selectedInterpretation.provider === "openai" ? "OpenAI" : "local heuristic"}</p>
+                </section>
+              ) : null}
+
+              <form action={reactToJob}>
+                <input name="id" type="hidden" value={selected.id} />
+                <input name="title" type="hidden" value={selected.title} />
+                <input name="company" type="hidden" value={selected.company ?? ""} />
+                <input name="sourceUrl" type="hidden" value={selected.source_url ?? ""} />
+                <label>
+                  Reaction comment
+                  <textarea
+                    defaultValue={selected.last_reaction_comment ?? ""}
+                    name="comment"
+                    placeholder="What made this worth skipping, investigating, or chasing?"
+                    rows={4}
+                  />
+                </label>
+                <div className="reaction-grid">
+                  {reactions.map((reaction) => (
+                    <button className={`reaction ${reaction.tone}`} key={reaction.value} name="reaction" value={reaction.value}>
+                      {reaction.label}
+                    </button>
+                  ))}
+                </div>
+              </form>
+
+              <section className="full-description">
+                <h3>{isLikelyTruncated(selected.raw_description) ? "Imported description excerpt" : "Full description"}</h3>
                 <p className="description">{selected.raw_description}</p>
-              </details>
+                {selected.source_url && isLikelyTruncated(selected.raw_description) ? (
+                  <p className="muted">
+                    Adzuna appears to have returned an excerpt for this role. Use the Source link for the complete
+                    original listing.
+                  </p>
+                ) : null}
+              </section>
             </>
           ) : (
             <div className="empty">
               <h2>No jobs yet</h2>
-              <p>Import from Remotive or paste a role to start collecting reactions.</p>
+              <p>Import from Adzuna or paste a role to start collecting reactions.</p>
             </div>
           )}
         </section>
@@ -348,4 +537,72 @@ export default function Home() {
 
 function labelFor(value: string) {
   return reactions.find((reaction) => reaction.value === value)?.label ?? value;
+}
+
+function QueueItem({ opportunity, selectedId }: { opportunity: Opportunity; selectedId?: string }) {
+  return (
+    <a
+      className={opportunity.id === selectedId ? "queue-item active" : "queue-item"}
+      href={`/?job=${opportunity.id}`}
+    >
+      <strong>{opportunity.title}</strong>
+      <span>{opportunity.company || "Unknown company"}</span>
+      <em>{opportunity.last_reaction ? labelFor(opportunity.last_reaction) : "Unreviewed"}</em>
+    </a>
+  );
+}
+
+function isTodoReaction(reaction: string | null) {
+  return reaction === "cold_apply" || reaction === "investigate" || reaction === "network_in" || reaction === "pursue_hard";
+}
+
+function SignalList({ title, items }: { title: string; items: string[] }) {
+  return (
+    <div>
+      <h4>{title}</h4>
+      {items.length === 0 ? (
+        <p className="muted">None yet.</p>
+      ) : (
+        <ul>
+          {items.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function summarizePatterns(interpretations: ReactionInterpretation[]) {
+  const counts = new Map<string, number>();
+  for (const interpretation of interpretations) {
+    for (const signal of [...interpretation.positive_signals, ...interpretation.negative_signals]) {
+      counts.set(signal, (counts.get(signal) ?? 0) + 1);
+    }
+  }
+
+  return [...counts.entries()]
+    .map(([label, count]) => ({ label, count }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+    .slice(0, 8);
+}
+
+function isLikelyTruncated(text: string) {
+  const trimmed = text.trim();
+  return trimmed.endsWith("â¦") || trimmed.endsWith("…") || trimmed.length < 1200;
+}
+
+function formatTimestamp(value: string) {
+  return new Intl.DateTimeFormat("en-US", {
+    dateStyle: "short",
+    timeStyle: "short"
+  }).format(new Date(value));
+}
+
+function statusText(status: string) {
+  if (status.startsWith("imported_")) return `Imported ${status.replace("imported_", "")} jobs.`;
+  if (status.startsWith("reacted_")) return `Saved: ${labelFor(status.replace("reacted_", ""))}.`;
+  if (status === "saved") return "Saved pasted job.";
+  if (status === "import_failed") return "Import failed.";
+  return status.replaceAll("_", " ");
 }
