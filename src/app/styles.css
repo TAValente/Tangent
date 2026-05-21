@@ -355,6 +355,10 @@ textarea {
   margin-bottom: 18px;
 }
 
+.job-rating-panel > p:first-of-type {
+  display: none;
+}
+
 .job-rating-panel p,
 .interpretation-panel p {
   margin-bottom: 8px;
@@ -383,6 +387,24 @@ textarea {
   font-size: 13px;
 }
 
+.signal-call {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.signal-call strong {
+  color: var(--accent-strong);
+  font-size: 18px;
+}
+
+.signal-call span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 800;
+}
+
 .signal-chips {
   display: flex;
   flex-wrap: wrap;
@@ -394,7 +416,10 @@ textarea {
   border-radius: 999px;
   font-size: 12px;
   font-weight: 700;
+  line-height: 1.25;
+  max-width: 100%;
   padding: 6px 9px;
+  white-space: normal;
 }
 
 .signal-chip.fit {

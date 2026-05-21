@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import Script from "next/script";
 import { supabase } from "@/lib/supabase";
 import { interpretReaction } from "@/lib/reaction-interpretation";
 import { memoryPatchesFromInterpretation } from "@/lib/taste-memory";
@@ -551,27 +552,44 @@ export default async function Home({
   searchParams: Promise<{ job?: string; status?: string }>;
 }) {
   const params = await searchParams;
-  const { data } = await supabase
-    .from("opportunities")
-    .select("*")
-    .order("last_reacted_at", { ascending: true, nullsFirst: true })
-    .order("created_at", { ascending: false });
-  const { data: interpretationsData } = await supabase
-    .from("reaction_interpretations")
-    .select("*")
-    .order("created_at", { ascending: false });
-  const { data: ratingsData } = await supabase.from("job_ratings").select("*");
-  const { data: correctionsData } = await supabase
-    .from("interpretation_corrections")
-    .select("*")
-    .order("created_at", { ascending: false });
-  const { data: calibrationsData } = await supabase.from("rating_calibrations").select("*");
-  const { data: tasteMemoryData } = await supabase
-    .from("taste_memory")
-    .select("*")
-    .eq("status", "active")
-    .order("confidence", { ascending: false })
-    .limit(8);
+  const [
+    { data },
+    { data: interpretationsData },
+    { data: ratingsData },
+    { data: correctionsData },
+    { data: calibrationsData },
+    { data: tasteMemoryData }
+  ] = await Promise.all([
+    supabase
+      .from("opportunities")
+      .select(
+        "id,created_at,title,company,source_url,raw_description,summary,location,salary,category,job_type,last_reaction,last_reaction_comment,last_reacted_at"
+      )
+      .order("last_reacted_at", { ascending: true, nullsFirst: true })
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("reaction_interpretations")
+      .select(
+        "id,opportunity_id,reaction,comment,positive_signals,negative_signals,open_questions,inferred_summary,confidence,provider"
+      )
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("job_ratings")
+      .select("opportunity_id,provider,suggested_action,confidence,reasoning,positive_signals,negative_signals,questions_to_check"),
+    supabase
+      .from("interpretation_corrections")
+      .select("id,interpretation_id,opportunity_id,correction,note,created_at")
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("rating_calibrations")
+      .select("opportunity_id,suggested_action,actual_reaction,calibration,provider,rating_confidence,updated_at"),
+    supabase
+      .from("taste_memory")
+      .select("id,signal,direction,evidence_count,confidence")
+      .eq("status", "active")
+      .order("confidence", { ascending: false })
+      .limit(8)
+  ]);
 
   const opportunities = (data ?? []) as Opportunity[];
   const interpretations = (interpretationsData ?? []) as ReactionInterpretation[];
@@ -609,6 +627,35 @@ export default async function Home({
   const maybeLater = opportunities.filter((opportunity) => opportunity.last_reaction === "maybe");
   const skipped = opportunities.filter((opportunity) => opportunity.last_reaction === "skip");
   const learningSummary = summarizeLearning(tasteMemory, calibrations, corrections);
+  const selectedSummary = selected ? cleanSummary(selected) : null;
+  const selectedRatingSignals = selectedRating ? primarySignals(selectedRating) : [];
+  const reviewPayload = opportunities.map((opportunity) => {
+    const rating = ratingByOpportunity.get(opportunity.id);
+    return {
+      id: opportunity.id,
+      title: opportunity.title,
+      company: opportunity.company || "Opportunity",
+      sourceUrl: opportunity.source_url,
+      location: opportunity.location,
+      category: opportunity.category,
+      jobType: opportunity.job_type,
+      salary: opportunity.salary,
+      summary: cleanSummary(opportunity),
+      description: opportunity.raw_description,
+      descriptionLabel: isLikelyTruncated(opportunity.raw_description) ? "Imported description excerpt" : "Description",
+      reaction: opportunity.last_reaction,
+      reactionLabel: opportunity.last_reaction ? labelFor(opportunity.last_reaction) : "Unreviewed",
+      rating: rating
+        ? {
+            action: rating.suggested_action,
+            actionLabel: labelFor(rating.suggested_action),
+            confidence: Math.round(rating.confidence * 100),
+            reasoning: rating.reasoning,
+            signals: primarySignals(rating)
+          }
+        : null
+    };
+  });
   const unreviewedCount = unreviewed.length;
   const todoCount = todos.length;
 
@@ -624,6 +671,103 @@ export default async function Home({
           <div className="mode action-count">{todoCount} to-do</div>
         </div>
       </section>
+
+      <Script
+        id="signal-jobs-data"
+        strategy="beforeInteractive"
+        dangerouslySetInnerHTML={{
+          __html: `window.__SIGNAL_JOBS__ = ${JSON.stringify(reviewPayload).replace(/</g, "\\u003c")};`
+        }}
+      />
+      <Script
+        id="signal-job-switcher"
+        strategy="afterInteractive"
+        dangerouslySetInnerHTML={{
+          __html: `
+(() => {
+  const jobs = new Map((window.__SIGNAL_JOBS__ || []).map((job) => [job.id, job]));
+  const setText = (id, value) => {
+    const element = document.getElementById(id);
+    if (element) element.textContent = value || "";
+  };
+  const setValue = (id, value) => {
+    const element = document.getElementById(id);
+    if (element) element.value = value || "";
+  };
+  const renderJob = (job) => {
+    if (!job) return;
+    setText("role-company", job.company || "Opportunity");
+    setText("role-title", job.title);
+    const action = document.getElementById("role-action");
+    if (action) {
+      action.textContent = job.reactionLabel || "Unreviewed";
+      action.className = job.reaction ? "action reviewed" : "action";
+    }
+    const meta = document.getElementById("role-meta");
+    if (meta) {
+      meta.replaceChildren();
+      [job.location, job.category, job.jobType, job.salary ? "Adzuna est. comp: " + job.salary : null]
+        .filter(Boolean)
+        .forEach((value) => {
+          const span = document.createElement("span");
+          span.textContent = value;
+          meta.appendChild(span);
+        });
+    }
+    const summary = document.getElementById("role-summary");
+    if (summary) {
+      summary.textContent = job.summary || "";
+      summary.hidden = !job.summary;
+    }
+    setValue("reaction-id", job.id);
+    setValue("reaction-title", job.title);
+    setValue("reaction-company", job.company);
+    setValue("reaction-source-url", job.sourceUrl);
+    setValue("reaction-comment", "");
+    const source = document.getElementById("source-cta");
+    if (source && job.sourceUrl) source.href = job.sourceUrl;
+    setText("description-label", job.descriptionLabel || "Description");
+    setText("description-text", job.description || "");
+    if (job.rating) {
+      setText("signal-action", job.rating.actionLabel);
+      setText("signal-confidence", job.rating.confidence + "%");
+      setText("signal-reasoning", job.rating.reasoning || "");
+      const chips = document.getElementById("signal-chips");
+      if (chips) {
+        chips.replaceChildren();
+        if (job.rating.signals.length === 0) {
+          const empty = document.createElement("span");
+          empty.className = "muted";
+          empty.textContent = "No sharp signal yet.";
+          chips.appendChild(empty);
+        }
+        job.rating.signals.forEach((signal) => {
+          const chip = document.createElement("span");
+          chip.className = "signal-chip " + signal.tone;
+          chip.textContent = signal.label;
+          chips.appendChild(chip);
+        });
+      }
+    }
+    document.querySelectorAll("[data-job-id]").forEach((link) => {
+      link.classList.toggle("active", link.getAttribute("data-job-id") === job.id);
+    });
+  };
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest("[data-job-id]");
+    if (!link) return;
+    const job = jobs.get(link.getAttribute("data-job-id"));
+    if (!job) return;
+    event.preventDefault();
+    history.replaceState(null, "", "#job-" + job.id);
+    renderJob(job);
+  });
+  const initialId = location.hash.startsWith("#job-") ? location.hash.slice(5) : null;
+  if (initialId && jobs.has(initialId)) renderJob(jobs.get(initialId));
+})();
+`
+        }}
+      />
 
       <section className="workspace review-workspace">
         <aside className="source-panel">
@@ -740,32 +884,33 @@ export default async function Home({
               {params.status ? <div className="capture-banner">{statusText(params.status)}</div> : null}
               <div className="review-head">
                 <div>
-                  <p className="eyebrow">{selected.company || "Opportunity"}</p>
-                  <h2>{selected.title}</h2>
+                  <p className="eyebrow" id="role-company">{selected.company || "Opportunity"}</p>
+                  <h2 id="role-title">{selected.title}</h2>
                 </div>
-                <div className={selected.last_reaction ? "action reviewed" : "action"}>
+                <div className={selected.last_reaction ? "action reviewed" : "action"} id="role-action">
                   {selected.last_reaction ? labelFor(selected.last_reaction) : "Unreviewed"}
                 </div>
               </div>
 
-              <div className="meta">
+              <div className="meta" id="role-meta">
                 {selected.location ? <span>{selected.location}</span> : null}
                 {selected.category ? <span>{selected.category}</span> : null}
                 {selected.job_type ? <span>{selected.job_type}</span> : null}
                 {selected.salary ? <span>Adzuna est. comp: {selected.salary}</span> : null}
               </div>
 
-              <p className="summary">{selected.summary}</p>
+              <p className="summary" id="role-summary" hidden={!selectedSummary}>{selectedSummary}</p>
 
               <form action={reactToJob} className="quick-reaction">
-                <input name="id" type="hidden" value={selected.id} />
-                <input name="title" type="hidden" value={selected.title} />
-                <input name="company" type="hidden" value={selected.company ?? ""} />
-                <input name="sourceUrl" type="hidden" value={selected.source_url ?? ""} />
+                <input id="reaction-id" name="id" type="hidden" value={selected.id} />
+                <input id="reaction-title" name="title" type="hidden" value={selected.title} />
+                <input id="reaction-company" name="company" type="hidden" value={selected.company ?? ""} />
+                <input id="reaction-source-url" name="sourceUrl" type="hidden" value={selected.source_url ?? ""} />
                 <label>
                   Quick note
                   <textarea
                     defaultValue={selected.last_reaction_comment ?? ""}
+                    id="reaction-comment"
                     name="comment"
                     placeholder="Optional: one sentence on why"
                     rows={2}
@@ -782,18 +927,25 @@ export default async function Home({
 
               {selectedRating ? (
                 <section className="job-rating-panel">
-                  <h3>Signal pre-rating</h3>
+                  <h3>Signal says</h3>
+                  <div className="signal-call">
+                    <strong id="signal-action">{labelFor(selectedRating.suggested_action)}</strong>
+                    <span id="signal-confidence">{Math.round(selectedRating.confidence * 100)}%</span>
+                  </div>
                   <p>
                     Suggested action: <strong>{labelFor(selectedRating.suggested_action)}</strong> ·{" "}
                     {Math.round(selectedRating.confidence * 100)}% confidence
                   </p>
-                  <div className="signal-chips">
-                    {selectedRating.negative_signals.slice(0, 2).map((signal) => (
-                      <span className="signal-chip risk" key={signal}>{signal}</span>
-                    ))}
-                    {selectedRating.positive_signals.slice(0, 2).map((signal) => (
-                      <span className="signal-chip fit" key={signal}>{signal}</span>
-                    ))}
+                  <div className="signal-chips" id="signal-chips">
+                    {selectedRatingSignals.length > 0 ? (
+                      selectedRatingSignals.map((signal) => (
+                        <span className={`signal-chip ${signal.tone}`} key={`${signal.tone}-${signal.label}`}>
+                          {signal.label}
+                        </span>
+                      ))
+                    ) : (
+                      <span className="muted">No sharp signal yet.</span>
+                    )}
                   </div>
                   {selected.last_reaction ? (
                     <div className="calibration">
@@ -813,7 +965,7 @@ export default async function Home({
                   )}
                   <details>
                     <summary>Signal details</summary>
-                    <p>{selectedRating.reasoning}</p>
+                    <p id="signal-reasoning">{selectedRating.reasoning}</p>
                     <div className="interpretation-grid">
                       <SignalList title="Why it may fit" items={selectedRating.positive_signals} />
                       <SignalList title="Risks" items={selectedRating.negative_signals} />
@@ -825,7 +977,7 @@ export default async function Home({
               ) : null}
 
               {selected.source_url ? (
-                <a className="source-cta" href={selected.source_url} rel="noreferrer" target="_blank">
+                <a className="source-cta" href={selected.source_url} id="source-cta" rel="noreferrer" target="_blank">
                   Open full JD
                 </a>
               ) : (
@@ -884,8 +1036,8 @@ export default async function Home({
               ) : null}
 
               <details className="full-description">
-                <summary>{isLikelyTruncated(selected.raw_description) ? "Imported description excerpt" : "Description"}</summary>
-                <p className="description">{selected.raw_description}</p>
+                <summary id="description-label">{isLikelyTruncated(selected.raw_description) ? "Imported description excerpt" : "Description"}</summary>
+                <p className="description" id="description-text">{selected.raw_description}</p>
                 {selected.source_url && isLikelyTruncated(selected.raw_description) ? (
                   <p className="muted">Use the source link for the complete original listing.</p>
                 ) : null}
@@ -905,6 +1057,49 @@ export default async function Home({
 
 function labelFor(value: string) {
   return reactions.find((reaction) => reaction.value === value)?.label ?? value;
+}
+
+function primarySignals(rating: JobRating) {
+  const preferred = rating.suggested_action === "skip" ? rating.negative_signals : rating.positive_signals;
+  const fallback = rating.suggested_action === "skip" ? rating.positive_signals : rating.negative_signals;
+  return [...preferred.map((label) => ({ label, tone: rating.suggested_action === "skip" ? "risk" : "fit" })),
+    ...fallback.map((label) => ({ label, tone: rating.suggested_action === "skip" ? "fit" : "risk" }))]
+    .slice(0, 3)
+    .map((signal) => ({ ...signal, label: shortenSignal(signal.label) }));
+}
+
+function shortenSignal(signal: string) {
+  const cleaned = signal.replace(/_/g, " ").replace(/\s+/g, " ").trim();
+  return cleaned.length > 52 ? `${cleaned.slice(0, 49).trim()}...` : cleaned;
+}
+
+function cleanSummary(opportunity: Opportunity) {
+  const raw = (opportunity.summary || opportunity.raw_description || "").replace(/\s+/g, " ").trim();
+  if (!raw) return null;
+  let cleaned = raw.replace(/^job role:\s*/i, "");
+  const stripKnownPrefix = () => {
+    for (const prefix of [opportunity.title, opportunity.company].filter(Boolean) as string[]) {
+      if (cleaned.toLowerCase().startsWith(prefix.toLowerCase())) {
+        cleaned = cleaned.slice(prefix.length).trim();
+      }
+    }
+  };
+  stripKnownPrefix();
+
+  cleaned = cleaned
+    .replace(/^.{0,140}?location:\s*/i, "Location: ")
+    .replace(/^location:\s*[^.]{0,160}?(?=(who|about|the role|job description|$))/i, "")
+    .replace(/^[-,:\s]+/, "")
+    .replace(/\b(full_time|part_time|contract|permanent)\b/gi, "")
+    .replace(/\$\d[\d,]*(?:\s*-\s*\$?\d[\d,]*)?/g, "")
+    .replace(/\bsource\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  stripKnownPrefix();
+
+  if (!cleaned || cleaned.length < 40) return null;
+  if (!/[.!?]$/.test(cleaned)) cleaned = `${cleaned.replace(/\.*$/, "")}...`;
+  return cleaned.length > 240 ? `${cleaned.slice(0, 237).trim()}...` : cleaned;
 }
 
 function dedupeOpportunities(opportunities: Opportunity[]) {
@@ -929,7 +1124,8 @@ function QueueItem({
   return (
     <a
       className={opportunity.id === selectedId ? "queue-item active" : "queue-item"}
-      href={`/?job=${opportunity.id}`}
+      data-job-id={opportunity.id}
+      href={`#job-${opportunity.id}`}
     >
       <strong>{opportunity.title}</strong>
       <span>{opportunity.company || "Unknown company"}</span>
