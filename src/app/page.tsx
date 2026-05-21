@@ -2,11 +2,20 @@ import { redirect } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { interpretReaction } from "@/lib/reaction-interpretation";
 import { memoryPatchesFromInterpretation } from "@/lib/taste-memory";
+import { rateJob } from "@/lib/job-rating";
+import {
+  createEmbedding,
+  embeddingModel,
+  hashContent,
+  interpretationEmbeddingText,
+  opportunityEmbeddingText
+} from "@/lib/embeddings";
 
 export const dynamic = "force-dynamic";
 
 type Opportunity = {
   id: string;
+  created_at?: string;
   title: string;
   company: string | null;
   source_url: string | null;
@@ -72,6 +81,13 @@ type TasteMemory = {
   confidence: number;
 };
 
+type TasteMemoryForRating = {
+  signal: string;
+  direction: string;
+  confidence: number;
+  evidence_count: number;
+};
+
 const reactions = [
   { value: "skip", label: "Skip", tone: "red" },
   { value: "maybe", label: "Maybe", tone: "yellow" },
@@ -113,6 +129,147 @@ function salary(job: {
   if (typeof job.salary_min === "number") return `From $${Math.round(job.salary_min).toLocaleString()}`;
   if (typeof job.salary_max === "number") return `Up to $${Math.round(job.salary_max).toLocaleString()}`;
   return null;
+}
+
+function vectorLiteral(values: number[]) {
+  return `[${values.join(",")}]`;
+}
+
+async function embedOpportunity(opportunity: {
+  id: string;
+  title?: string | null;
+  company?: string | null;
+  location?: string | null;
+  salary?: string | null;
+  category?: string | null;
+  job_type?: string | null;
+  raw_description?: string | null;
+}) {
+  if (!process.env.OPENAI_API_KEY) return;
+
+  const content = opportunityEmbeddingText({
+    title: opportunity.title,
+    company: opportunity.company,
+    location: opportunity.location,
+    salary: opportunity.salary,
+    category: opportunity.category,
+    jobType: opportunity.job_type,
+    description: opportunity.raw_description
+  });
+  const contentHash = hashContent(content);
+  const embedding = await createEmbedding(content);
+
+  await supabase.from("opportunity_embeddings").upsert({
+    opportunity_id: opportunity.id,
+    model: embeddingModel,
+    content_hash: contentHash,
+    embedding: vectorLiteral(embedding),
+    updated_at: new Date().toISOString()
+  });
+}
+
+async function embedInterpretation(
+  interpretationId: string,
+  interpretation: {
+    reaction: string;
+    comment?: string | null;
+    positiveSignals: string[];
+    negativeSignals: string[];
+    openQuestions: string[];
+    inferredSummary: string;
+  }
+) {
+  if (!process.env.OPENAI_API_KEY) return;
+
+  const content = interpretationEmbeddingText(interpretation);
+  const contentHash = hashContent(content);
+  const embedding = await createEmbedding(content);
+
+  await supabase.from("reaction_interpretation_embeddings").upsert({
+    interpretation_id: interpretationId,
+    model: embeddingModel,
+    content_hash: contentHash,
+    embedding: vectorLiteral(embedding),
+    updated_at: new Date().toISOString()
+  });
+}
+
+async function latestTasteMemory(limit = 20) {
+  const { data } = await supabase
+    .from("taste_memory")
+    .select("signal, direction, confidence, evidence_count")
+    .eq("status", "active")
+    .order("confidence", { ascending: false })
+    .limit(limit);
+
+  return (data ?? []) as TasteMemoryForRating[];
+}
+
+async function upsertJobRating(opportunity: Opportunity, tasteMemory: TasteMemoryForRating[]) {
+  const rating = await rateJob({
+    title: opportunity.title,
+    company: opportunity.company,
+    location: opportunity.location,
+    salary: opportunity.salary,
+    category: opportunity.category,
+    jobType: opportunity.job_type,
+    description: opportunity.raw_description,
+    tasteMemory
+  });
+
+  await supabase.from("job_ratings").upsert({
+    opportunity_id: opportunity.id,
+    provider: rating.provider,
+    suggested_action: rating.suggestedAction,
+    confidence: rating.confidence,
+    reasoning: rating.reasoning,
+    positive_signals: rating.positiveSignals,
+    negative_signals: rating.negativeSignals,
+    questions_to_check: rating.questionsToCheck,
+    updated_at: new Date().toISOString()
+  });
+}
+
+async function rerateOpenQueue(tasteMemory: TasteMemoryForRating[], reactedOpportunityId: string) {
+  const { data } = await supabase
+    .from("opportunities")
+    .select("*")
+    .is("last_reaction", null)
+    .not("source_url", "is", null)
+    .neq("id", reactedOpportunityId)
+    .order("created_at", { ascending: false })
+    .limit(8);
+
+  for (const opportunity of (data ?? []) as Opportunity[]) {
+    await upsertJobRating(opportunity, tasteMemory);
+  }
+}
+
+async function nextPrioritizedOpportunityId(reactedOpportunityId: string) {
+  const { data: openOpportunities } = await supabase
+    .from("opportunities")
+    .select("id, created_at")
+    .is("last_reaction", null)
+    .neq("id", reactedOpportunityId)
+    .order("created_at", { ascending: false })
+    .limit(20);
+  const ids = (openOpportunities ?? []).map((opportunity) => opportunity.id);
+  if (ids.length === 0) return null;
+
+  const { data: ratings } = await supabase
+    .from("job_ratings")
+    .select("opportunity_id, suggested_action, confidence")
+    .in("opportunity_id", ids);
+  const ratingByOpportunity = new Map((ratings ?? []).map((rating) => [rating.opportunity_id, rating]));
+
+  return [...(openOpportunities ?? [])]
+    .sort((a, b) => {
+      const aRating = ratingByOpportunity.get(a.id);
+      const bRating = ratingByOpportunity.get(b.id);
+      const aScore = queueScore(aRating?.suggested_action, aRating?.confidence);
+      const bScore = queueScore(bRating?.suggested_action, bRating?.confidence);
+      return bScore - aScore || String(b.created_at ?? "").localeCompare(String(a.created_at ?? ""));
+    })[0]?.id ?? null;
 }
 
 async function importJobs(formData: FormData) {
@@ -191,6 +348,23 @@ async function importJobs(formData: FormData) {
       onConflict: "external_source,external_id",
       ignoreDuplicates: true
     });
+
+    try {
+      const externalIds = rows.map((row) => row.external_id);
+      const { data: importedOpportunities } = await supabase
+        .from("opportunities")
+        .select("*")
+        .eq("external_source", "adzuna")
+        .in("external_id", externalIds)
+        .limit(20);
+      const tasteMemory = await latestTasteMemory();
+      for (const opportunity of (importedOpportunities ?? []) as Opportunity[]) {
+        await embedOpportunity(opportunity);
+        await upsertJobRating(opportunity, tasteMemory);
+      }
+    } catch (error) {
+      console.warn(`Import learning update failed. ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   redirect(`/?status=imported_${rows.length}`);
@@ -218,8 +392,18 @@ async function addManualJob(formData: FormData) {
       external_source: "manual",
       external_id: crypto.randomUUID()
     })
-    .select("id")
+    .select("*")
     .single();
+
+  if (data) {
+    try {
+      const tasteMemory = await latestTasteMemory();
+      await embedOpportunity(data as Opportunity);
+      await upsertJobRating(data as Opportunity, tasteMemory);
+    } catch (error) {
+      console.warn(`Manual job learning update failed. ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
 
   redirect(data?.id ? `/?job=${data.id}&status=saved` : "/?status=saved");
 }
@@ -254,7 +438,7 @@ async function reactToJob(formData: FormData) {
 
   const { data: opportunity } = await supabase
     .from("opportunities")
-    .select("raw_description")
+    .select("*")
     .eq("id", id)
     .single();
 
@@ -266,7 +450,7 @@ async function reactToJob(formData: FormData) {
     description: opportunity?.raw_description
   });
 
-  await supabase.from("reaction_interpretations").insert({
+  const { data: insertedInterpretation } = await supabase.from("reaction_interpretations").insert({
     opportunity_id: id,
     event_id: event?.id ?? null,
     reaction: value,
@@ -277,7 +461,7 @@ async function reactToJob(formData: FormData) {
     inferred_summary: interpretation.inferredSummary,
     confidence: interpretation.confidence,
     provider: interpretation.provider
-  });
+  }).select("id").single();
 
   for (const patch of memoryPatchesFromInterpretation({
     reaction: value,
@@ -313,16 +497,30 @@ async function reactToJob(formData: FormData) {
     });
   }
 
-  const { data: next } = await supabase
-    .from("opportunities")
-    .select("id")
-    .is("last_reaction", null)
-    .neq("id", id)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+  if (opportunity) {
+    try {
+      await embedOpportunity(opportunity as Opportunity);
+      if (insertedInterpretation?.id) {
+        await embedInterpretation(insertedInterpretation.id, {
+          reaction: value,
+          comment,
+          positiveSignals: interpretation.positiveSignals,
+          negativeSignals: interpretation.negativeSignals,
+          openQuestions: interpretation.openQuestions,
+          inferredSummary: interpretation.inferredSummary
+        });
+      }
+      const tasteMemory = await latestTasteMemory();
+      await upsertJobRating(opportunity as Opportunity, tasteMemory);
+      await rerateOpenQueue(tasteMemory, id);
+    } catch (error) {
+      console.warn(`Realtime learning update failed. ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
 
-  redirect(`/?job=${next?.id ?? id}&status=reacted_${value}`);
+  const nextId = await nextPrioritizedOpportunityId(id);
+
+  redirect(`/?job=${nextId ?? id}&status=reacted_${value}`);
 }
 
 async function correctInterpretation(formData: FormData) {
@@ -393,10 +591,22 @@ export default async function Home({
     ? calibrations.find((calibration) => calibration.opportunity_id === selected.id)
     : undefined;
   const patterns = summarizePatterns(interpretations);
-  const unreviewed = opportunities.filter((opportunity) => !opportunity.last_reaction);
+  const ratingByOpportunity = new Map(ratings.map((rating) => [rating.opportunity_id, rating]));
+  const unreviewed = opportunities
+    .filter((opportunity) => !opportunity.last_reaction)
+    .sort((a, b) => {
+      const aRating = ratingByOpportunity.get(a.id);
+      const bRating = ratingByOpportunity.get(b.id);
+      return (
+        queueScore(bRating?.suggested_action, bRating?.confidence) -
+          queueScore(aRating?.suggested_action, aRating?.confidence) ||
+        String(b.created_at ?? "").localeCompare(String(a.created_at ?? ""))
+      );
+    });
   const todos = opportunities.filter((opportunity) => isTodoReaction(opportunity.last_reaction));
   const maybeLater = opportunities.filter((opportunity) => opportunity.last_reaction === "maybe");
   const skipped = opportunities.filter((opportunity) => opportunity.last_reaction === "skip");
+  const learningSummary = summarizeLearning(tasteMemory, calibrations, corrections);
   const unreviewedCount = unreviewed.length;
   const todoCount = todos.length;
 
@@ -481,14 +691,29 @@ export default async function Home({
               </div>
             ))}
           </section>
+          <section className="patterns-panel">
+            <h2>Learning check</h2>
+            {learningSummary.map((item) => (
+              <div className="pattern" key={item.label}>
+                <strong>{item.label}</strong>
+                <span>{item.detail}</span>
+              </div>
+            ))}
+          </section>
         </aside>
 
         <aside className="queue">
           <h2>Queue</h2>
+          <p className="muted">Unreviewed jobs are ordered by Signal's current read of expected investigation value.</p>
           {opportunities.length === 0 ? <p className="muted">Import or paste jobs to begin.</p> : null}
           {unreviewed.length > 0 ? <p className="queue-section">Unreviewed</p> : null}
           {unreviewed.map((opportunity) => (
-            <QueueItem key={opportunity.id} opportunity={opportunity} selectedId={selected?.id} />
+            <QueueItem
+              key={opportunity.id}
+              opportunity={opportunity}
+              rating={ratingByOpportunity.get(opportunity.id)}
+              selectedId={selected?.id}
+            />
           ))}
           {todos.length > 0 ? <p className="queue-section todo-section">To-do</p> : null}
           {todos.map((opportunity) => (
@@ -669,7 +894,15 @@ function labelFor(value: string) {
   return reactions.find((reaction) => reaction.value === value)?.label ?? value;
 }
 
-function QueueItem({ opportunity, selectedId }: { opportunity: Opportunity; selectedId?: string }) {
+function QueueItem({
+  opportunity,
+  rating,
+  selectedId
+}: {
+  opportunity: Opportunity;
+  rating?: JobRating;
+  selectedId?: string;
+}) {
   return (
     <a
       className={opportunity.id === selectedId ? "queue-item active" : "queue-item"}
@@ -677,13 +910,24 @@ function QueueItem({ opportunity, selectedId }: { opportunity: Opportunity; sele
     >
       <strong>{opportunity.title}</strong>
       <span>{opportunity.company || "Unknown company"}</span>
-      <em>{opportunity.last_reaction ? labelFor(opportunity.last_reaction) : "Unreviewed"}</em>
+      <em>
+        {opportunity.last_reaction
+          ? labelFor(opportunity.last_reaction)
+          : rating
+            ? `${labelFor(rating.suggested_action)} - ${Math.round(rating.confidence * 100)}%`
+            : "Unreviewed"}
+      </em>
     </a>
   );
 }
 
 function isTodoReaction(reaction: string | null) {
   return reaction === "cold_apply" || reaction === "investigate" || reaction === "network_in" || reaction === "pursue_hard";
+}
+
+function queueScore(suggestedAction?: string | null, confidence?: number | null) {
+  if (!suggestedAction) return 0;
+  return (actionRank[suggestedAction] ?? 0) * 100 + Math.round((confidence ?? 0) * 100);
 }
 
 function calibrationFor(suggestedAction: string, actualReaction: string) {
@@ -703,6 +947,44 @@ function calibrationLabel(value: string) {
 
 function correctionLabel(value: string) {
   return correctionOptions.find((option) => option.value === value)?.label ?? value.replaceAll("_", " ");
+}
+
+function summarizeLearning(
+  tasteMemory: TasteMemory[],
+  calibrations: RatingCalibration[],
+  corrections: InterpretationCorrection[]
+) {
+  const strongestPositive = tasteMemory.find((memory) => memory.direction === "positive");
+  const strongestNegative = tasteMemory.find((memory) => memory.direction === "negative");
+  const overestimated = calibrations.filter((calibration) => calibration.calibration === "overestimated").length;
+  const underestimated = calibrations.filter((calibration) => calibration.calibration === "underestimated").length;
+  const matched = calibrations.filter((calibration) => calibration.calibration === "matched").length;
+
+  return [
+    {
+      label: "Likely pull",
+      detail: strongestPositive
+        ? `${strongestPositive.signal} (${Math.round(strongestPositive.confidence * 100)}% confidence)`
+        : "Not enough positive signal yet."
+    },
+    {
+      label: "Likely friction",
+      detail: strongestNegative
+        ? `${strongestNegative.signal} (${Math.round(strongestNegative.confidence * 100)}% confidence)`
+        : "Not enough negative signal yet."
+    },
+    {
+      label: "Calibration",
+      detail:
+        calibrations.length > 0
+          ? `${matched} matched, ${overestimated} overestimated, ${underestimated} underestimated.`
+          : "No reviewed rated jobs yet."
+    },
+    {
+      label: "User corrections",
+      detail: corrections.length > 0 ? `${corrections.length} interpretation corrections captured.` : "No corrections yet."
+    }
+  ];
 }
 
 function SignalList({ title, items }: { title: string; items: string[] }) {
