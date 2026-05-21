@@ -8,6 +8,7 @@ create table if not exists job_pulls (
   work_mode text not null default 'any',
   include_industries text[] not null default '{}',
   exclude_terms text[] not null default '{}',
+  note text,
   page int not null default 1,
   limit_per_target int not null default 20,
   imported_count int not null default 0,
@@ -34,4 +35,3 @@ create policy "Allow prototype access to job pull items"
   on job_pull_items for all
   using (true)
   with check (true);
-

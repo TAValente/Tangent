@@ -214,7 +214,7 @@ textarea {
   border-radius: 8px;
   display: grid;
   gap: 18px;
-  grid-template-columns: minmax(340px, 1.2fr) minmax(280px, 0.9fr) minmax(260px, 0.9fr);
+  grid-template-columns: minmax(360px, 1.3fr) minmax(280px, 0.9fr);
   padding: 18px;
 }
 
@@ -226,6 +226,29 @@ textarea {
 .pull-history {
   border-left: 1px solid var(--line);
   padding-left: 18px;
+}
+
+.pull-status {
+  background: #e7f0ec;
+  border: 1px solid #bfd6cd;
+  border-radius: 6px;
+  color: var(--accent-strong);
+  font-size: 13px;
+  font-weight: 800;
+  margin: 0 0 10px;
+  padding: 9px 10px;
+}
+
+.pull-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pull-actions button:disabled,
+.pull-form.is-pulling button {
+  cursor: wait;
+  opacity: 0.6;
 }
 
 .pull-row {

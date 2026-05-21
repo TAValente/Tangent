@@ -95,6 +95,7 @@ type JobPull = {
   work_mode: string;
   include_industries: string[];
   exclude_terms: string[];
+  note: string | null;
   imported_count: number;
   rejected_count: number;
 };
@@ -268,6 +269,7 @@ async function importJobs(formData: FormData) {
   const workMode = String(formData.get("workMode") ?? "any");
   const includeIndustries = listFromForm(formData.get("includeIndustries"));
   const excludeTerms = listFromForm(formData.get("excludeTerms"));
+  const pullNote = String(formData.get("pullNote") ?? "").trim();
   const country = process.env.ADZUNA_COUNTRY || "us";
 
   if (queries.length === 0) redirect("/?status=pull_missing_targets");
@@ -280,6 +282,7 @@ async function importJobs(formData: FormData) {
     work_mode: workMode,
     include_industries: includeIndustries,
     exclude_terms: excludeTerms,
+    note: pullNote || null,
     page,
     limit_per_target: limit,
     criteria: {
@@ -289,7 +292,8 @@ async function importJobs(formData: FormData) {
       salaryMin: salaryMin || null,
       workMode,
       includeIndustries,
-      excludeTerms
+      excludeTerms,
+      note: pullNote || null
     }
   }).select("id").single();
 
@@ -461,44 +465,6 @@ async function importJobs(formData: FormData) {
   redirect(`/?status=imported_${rows.length}`);
 }
 
-async function addManualJob(formData: FormData) {
-  "use server";
-
-  const title = String(formData.get("title") ?? "").trim();
-  const company = String(formData.get("company") ?? "").trim();
-  const rawDescription = String(formData.get("rawDescription") ?? "").trim();
-
-  if (!title || !rawDescription) redirect("/?status=manual_missing");
-
-  const { data } = await supabase
-    .from("opportunities")
-    .insert({
-      title,
-      company: company || null,
-      raw_description: rawDescription,
-      summary: rawDescription.slice(0, 280),
-      recommended_action: "unreviewed",
-      recommendation_reasoning: "Added manually for reaction.",
-      normalized: { source: "manual" },
-      external_source: "manual",
-      external_id: crypto.randomUUID()
-    })
-    .select("*")
-    .single();
-
-  if (data) {
-    try {
-      const tasteMemory = await latestTasteMemory();
-      await embedOpportunity(data as Opportunity);
-      await upsertJobRating(data as Opportunity, tasteMemory);
-    } catch (error) {
-      console.warn(`Manual job learning update failed. ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-
-  redirect(data?.id ? `/?job=${data.id}&status=saved` : "/?status=saved");
-}
-
 async function reactToJob(formData: FormData) {
   "use server";
 
@@ -618,7 +584,7 @@ export default async function Home({
       .limit(8),
     supabase
       .from("job_pulls")
-      .select("id,created_at,role_targets,location,salary_min,work_mode,include_industries,exclude_terms,imported_count,rejected_count")
+      .select("id,created_at,role_targets,location,salary_min,work_mode,include_industries,exclude_terms,note,imported_count,rejected_count")
       .order("created_at", { ascending: false })
       .limit(5)
   ]);
@@ -832,6 +798,22 @@ export default async function Home({
     renderJob(job);
   });
   document.addEventListener("submit", (event) => {
+    const pullForm = event.target.closest(".pull-form");
+    if (pullForm) {
+      const status = document.getElementById("pull-status");
+      const button = pullForm.querySelector("button[type='submit'], button:not([type])");
+      if (status) {
+        status.hidden = false;
+        status.textContent = "Pulling jobs...";
+      }
+      if (button) {
+        button.disabled = true;
+        button.textContent = "Pulling...";
+      }
+      pullForm.classList.add("is-pulling");
+      return;
+    }
+
     const form = event.target.closest(".quick-reaction");
     if (!form) return;
     event.preventDefault();
@@ -952,6 +934,14 @@ export default async function Home({
                 rows={4}
               />
             </label>
+            <label>
+              Pull note
+              <textarea
+                name="pullNote"
+                placeholder="Optional: what are you trying to learn or avoid in this batch?"
+                rows={2}
+              />
+            </label>
             <div className="form-row">
               <label>
                 Page
@@ -962,25 +952,13 @@ export default async function Home({
                 <input defaultValue="10" max="30" min="1" name="limit" type="number" />
               </label>
             </div>
-            <button>Pull jobs</button>
+            <p className="pull-status" hidden id="pull-status">Pulling jobs...</p>
+            <div className="pull-actions">
+              <button>Pull jobs</button>
+              <button disabled type="button">Pull suggestions for me</button>
+            </div>
           </form>
 
-          <form action={addManualJob}>
-            <h2>Paste</h2>
-            <label>
-              Role
-              <input name="title" required />
-            </label>
-            <label>
-              Company
-              <input name="company" />
-            </label>
-            <label>
-              Description
-              <textarea name="rawDescription" required rows={8} />
-            </label>
-            <button>Save pasted job</button>
-          </form>
           <section className="pull-history">
             <h2>Past pulls</h2>
             {recentPulls.length === 0 ? <p className="muted">No pull history yet.</p> : null}
@@ -991,6 +969,7 @@ export default async function Home({
                   {pull.location || "Any geo"} · {pull.salary_min ? `$${pull.salary_min.toLocaleString()}+` : "No comp floor"} ·{" "}
                   {pull.work_mode}
                 </span>
+                {pull.note ? <span>{pull.note}</span> : null}
                 <span>{pull.imported_count} imported, {pull.rejected_count} filtered out</span>
               </div>
             ))}
@@ -1352,7 +1331,6 @@ function statusText(status: string) {
   if (status.startsWith("corrected_")) return `Correction saved: ${correctionLabel(status.replace("corrected_", ""))}.`;
   if (status === "pull_missing_targets") return "Add at least one role target before pulling jobs.";
   if (status === "pull_failed") return "Could not save this pull.";
-  if (status === "saved") return "Saved pasted job.";
   if (status === "import_failed") return "Import failed.";
   if (status === "correction_missing") return "Correction was missing required data.";
   return status.replaceAll("_", " ");
