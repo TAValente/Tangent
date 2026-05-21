@@ -94,7 +94,8 @@ function errorMessage(error: unknown) {
 }
 
 export function interpretReactionHeuristically(input: InterpretationInput): Interpretation {
-  const text = [input.comment, input.title, input.company, input.description].filter(Boolean).join(" ").toLowerCase();
+  const hasComment = Boolean(input.comment?.trim());
+  const text = hasComment ? input.comment!.toLowerCase() : "";
   const matched = signalRules
     .filter((rule) => rule.keywords.some((keyword) => text.includes(keyword)))
     .map((rule) => rule.signal);
@@ -103,7 +104,7 @@ export function interpretReactionHeuristically(input: InterpretationInput): Inte
   const negativeSignals = negativeReactions.has(input.reaction) ? matched : [];
   const openQuestions: string[] = [];
 
-  if (!input.comment?.trim()) {
+  if (!hasComment) {
     openQuestions.push("No comment was provided, so the reason behind this reaction is unclear.");
   }
 
@@ -111,12 +112,12 @@ export function interpretReactionHeuristically(input: InterpretationInput): Inte
     openQuestions.push("What would move this from maybe into either skip or investigate?");
   }
 
-  if (matched.length === 0 && input.comment?.trim()) {
+  if (matched.length === 0 && hasComment) {
     openQuestions.push("This comment did not match a known signal yet; review manually.");
   }
 
-  const inferredSummary = summarize(input.reaction, matched, Boolean(input.comment?.trim()));
-  const confidence = Math.min(0.75, 0.25 + matched.length * 0.12 + (input.comment?.trim() ? 0.15 : 0));
+  const inferredSummary = summarize(input.reaction, matched, hasComment);
+  const confidence = hasComment ? Math.min(0.75, 0.4 + matched.length * 0.12) : 0.18;
 
   return {
     positiveSignals,
@@ -141,7 +142,10 @@ async function interpretReactionWithOpenAI(input: InterpretationInput): Promise<
           "Infer what the user's reaction/comment reveals about their professional taste.",
           "Be specific, uncertainty-aware, and avoid psychologizing.",
           "Use short signal labels. Keep open questions actionable.",
-          "If the job description appears excerpted or incomplete, avoid over-attributing signals from missing context."
+          "If the job description appears excerpted or incomplete, avoid over-attributing signals from missing context.",
+          "If there is no user comment, do not infer durable preferences from title, company, industry, location, salary, or job type.",
+          "For an uncommented skip, usually return empty positiveSignals and negativeSignals, one open question about the missing reason, and confidence at or below 0.25.",
+          "Only create durable taste signals when the reaction comment explicitly names a reason, or when the reaction is strongly positive and the role evidence is unusually clear."
         ].join(" ")
       },
       {
@@ -149,6 +153,7 @@ async function interpretReactionWithOpenAI(input: InterpretationInput): Promise<
         content: JSON.stringify({
           reaction: input.reaction,
           comment: input.comment,
+          hasComment: Boolean(input.comment?.trim()),
           opportunity: {
             title: input.title,
             company: input.company,

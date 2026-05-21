@@ -13,6 +13,8 @@ export function memoryPatchesFromInterpretation(input: {
   openQuestions: string[];
   inferredSummary: string;
 }): TasteMemoryPatch[] {
+  if (!input.comment?.trim()) return [];
+
   const patches: TasteMemoryPatch[] = [];
   for (const signal of input.positiveSignals) {
     patches.push({
@@ -27,14 +29,6 @@ export function memoryPatchesFromInterpretation(input: {
       signal,
       direction: "negative",
       confidenceDelta: input.comment ? 0.08 : 0.04,
-      evidence: input.inferredSummary
-    });
-  }
-  for (const question of input.openQuestions) {
-    patches.push({
-      signal: question,
-      direction: "unclear",
-      confidenceDelta: 0.03,
       evidence: input.inferredSummary
     });
   }

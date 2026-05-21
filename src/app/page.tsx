@@ -584,6 +584,7 @@ export default async function Home({
 (() => {
   const jobList = window.__SIGNAL_JOBS__ || [];
   const jobs = new Map(jobList.map((job) => [job.id, job]));
+  const savingIds = new Set();
   const reactionLabels = {
     skip: "Skip",
     maybe: "Maybe",
@@ -701,6 +702,8 @@ export default async function Home({
     const id = document.getElementById("reaction-id")?.value || "";
     const value = form.dataset.pendingReaction || "";
     if (!id || !value) return;
+    if (savingIds.has(id)) return;
+    savingIds.add(id);
     const label = reactionLabels[value] || "reaction";
     const comment = document.getElementById("reaction-comment")?.value || "";
     const metadata = {
@@ -744,7 +747,9 @@ export default async function Home({
       keepalive: true
     }).then((response) => {
       if (!response.ok) throw new Error("Reaction save failed");
+      savingIds.delete(id);
     }).catch(() => {
+      savingIds.delete(id);
       const failedBanner = document.getElementById("capture-banner");
       if (failedBanner) {
         failedBanner.hidden = false;
