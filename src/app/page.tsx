@@ -155,6 +155,25 @@ function matchesAny(text: string, terms: string[]) {
   return terms.some((term) => haystack.includes(term.toLowerCase()));
 }
 
+function decodeHtml(value: string) {
+  return value
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, "\"")
+    .replace(/&#39;/g, "'");
+}
+
+function htmlToText(value?: string | null) {
+  return decodeHtml(value ?? "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|h[1-6])>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
 function vectorLiteral(values: number[]) {
   return `[${values.join(",")}]`;
 }
@@ -270,12 +289,14 @@ async function importJobs(formData: FormData) {
   const includeIndustries = listFromForm(formData.get("includeIndustries"));
   const excludeTerms = listFromForm(formData.get("excludeTerms"));
   const pullNote = String(formData.get("pullNote") ?? "").trim();
+  const greenhouseBoards = listFromForm(formData.get("greenhouseBoards"));
+  const source = greenhouseBoards.length > 0 ? "greenhouse" : "adzuna";
   const country = process.env.ADZUNA_COUNTRY || "us";
 
-  if (queries.length === 0) redirect("/?status=pull_missing_targets");
+  if (queries.length === 0 && greenhouseBoards.length === 0) redirect("/?status=pull_missing_targets");
 
   const { data: pull } = await supabase.from("job_pulls").insert({
-    source: "adzuna",
+    source,
     role_targets: queries,
     location: location || null,
     salary_min: salaryMin ? Number(salaryMin) : null,
@@ -287,6 +308,8 @@ async function importJobs(formData: FormData) {
     limit_per_target: limit,
     criteria: {
       country,
+      source,
+      greenhouseBoards,
       roleTargets: queries,
       location: location || null,
       salaryMin: salaryMin || null,
@@ -313,45 +336,99 @@ async function importJobs(formData: FormData) {
     salary_max?: number;
     created?: string;
     target?: string;
+    greenhouse_board?: string;
+    greenhouse_departments?: Array<{ name?: string }>;
+    greenhouse_offices?: Array<{ name?: string; location?: string }>;
+    greenhouse_content?: string;
+    greenhouse_absolute_url?: string;
+    greenhouse_updated_at?: string;
   }> = [];
 
-  for (const query of queries) {
-    const params = new URLSearchParams({
-      app_id: env("ADZUNA_APP_ID"),
-      app_key: env("ADZUNA_APP_KEY"),
-      results_per_page: String(limit),
-      "content-type": "application/json"
-    });
+  if (greenhouseBoards.length > 0) {
+    for (const board of greenhouseBoards) {
+      const response = await fetch(
+        `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(board)}/jobs?content=true`,
+        {
+          headers: { Accept: "application/json" },
+          cache: "no-store"
+        }
+      );
 
-    params.set("what", query);
-    if (location) params.set("where", location);
-    if (salaryMin) params.set("salary_min", salaryMin);
+      if (!response.ok) continue;
 
-    const response = await fetch(`https://api.adzuna.com/v1/api/jobs/${country}/search/${page}?${params.toString()}`, {
-      headers: { Accept: "application/json" },
-      cache: "no-store"
-    });
+      const payload = (await response.json()) as {
+        jobs?: Array<{
+          id?: number;
+          title?: string;
+          location?: { name?: string };
+          absolute_url?: string;
+          content?: string;
+          updated_at?: string;
+          departments?: Array<{ name?: string }>;
+          offices?: Array<{ name?: string; location?: string }>;
+          metadata?: unknown;
+        }>;
+      };
 
-    if (!response.ok) continue;
+      allJobs.push(
+        ...((payload.jobs ?? []).map((job) => ({
+          id: job.id ? String(job.id) : undefined,
+          title: job.title,
+          company: { display_name: board },
+          location: { display_name: job.location?.name },
+          redirect_url: job.absolute_url,
+          description: htmlToText(job.content),
+          category: { label: job.departments?.map((department) => department.name).filter(Boolean).join(", ") },
+          created: job.updated_at,
+          target: board,
+          greenhouse_board: board,
+          greenhouse_departments: job.departments,
+          greenhouse_offices: job.offices,
+          greenhouse_content: job.content,
+          greenhouse_absolute_url: job.absolute_url,
+          greenhouse_updated_at: job.updated_at
+        })))
+      );
+    }
+  } else {
+    for (const query of queries) {
+      const params = new URLSearchParams({
+        app_id: env("ADZUNA_APP_ID"),
+        app_key: env("ADZUNA_APP_KEY"),
+        results_per_page: String(limit),
+        "content-type": "application/json"
+      });
 
-    const payload = (await response.json()) as {
-      results?: Array<{
-        id?: string;
-        title?: string;
-        company?: { display_name?: string };
-        location?: { display_name?: string; area?: string[] };
-        redirect_url?: string;
-        description?: string;
-        category?: { label?: string; tag?: string };
-        contract_time?: string;
-        contract_type?: string;
-        salary_min?: number;
-        salary_max?: number;
-        created?: string;
-      }>;
-    };
+      params.set("what", query);
+      if (location) params.set("where", location);
+      if (salaryMin) params.set("salary_min", salaryMin);
 
-    allJobs.push(...((payload.results ?? []).map((job) => ({ ...job, target: query }))));
+      const response = await fetch(`https://api.adzuna.com/v1/api/jobs/${country}/search/${page}?${params.toString()}`, {
+        headers: { Accept: "application/json" },
+        cache: "no-store"
+      });
+
+      if (!response.ok) continue;
+
+      const payload = (await response.json()) as {
+        results?: Array<{
+          id?: string;
+          title?: string;
+          company?: { display_name?: string };
+          location?: { display_name?: string; area?: string[] };
+          redirect_url?: string;
+          description?: string;
+          category?: { label?: string; tag?: string };
+          contract_time?: string;
+          contract_type?: string;
+          salary_min?: number;
+          salary_max?: number;
+          created?: string;
+        }>;
+      };
+
+      allJobs.push(...((payload.results ?? []).map((job) => ({ ...job, target: query }))));
+    }
   }
 
   let rejectedCount = 0;
@@ -359,6 +436,7 @@ async function importJobs(formData: FormData) {
   const rows = allJobs.flatMap((job) => {
     const sourceUrl = job.redirect_url || null;
     const externalId = job.id || sourceUrl || `${job.company?.display_name}-${job.title}`;
+    const externalSource = job.greenhouse_board ? `greenhouse:${job.greenhouse_board}` : "adzuna";
     const text = [
       job.title,
       job.company?.display_name,
@@ -369,7 +447,7 @@ async function importJobs(formData: FormData) {
       job.contract_time,
       job.contract_type
     ].filter(Boolean).join(" ");
-    const dedupeKey = `adzuna::${externalId}`;
+    const dedupeKey = `${externalSource}::${externalId}`;
     const industryText = [job.category?.label, job.category?.tag, job.description].filter(Boolean).join(" ");
 
     if (!sourceUrl || seen.has(dedupeKey)) {
@@ -403,7 +481,7 @@ async function importJobs(formData: FormData) {
       summary: (job.description || "No description provided.").slice(0, 280),
       recommended_action: "unreviewed",
       recommendation_reasoning: "Imported from a Signal pull for manual reaction.",
-      external_source: "adzuna",
+      external_source: externalSource,
       external_id: externalId,
       location: job.location?.display_name || job.location?.area?.join(", ") || null,
       salary: salary(job),
@@ -411,9 +489,14 @@ async function importJobs(formData: FormData) {
       job_type: [job.contract_time, job.contract_type].filter(Boolean).join(", ") || null,
       published_at: job.created || null,
       normalized: {
-        source: "adzuna",
+        source: job.greenhouse_board ? "greenhouse" : "adzuna",
         pullId: pull.id,
         matchedTarget: job.target ?? null,
+        boardToken: job.greenhouse_board ?? null,
+        departments: job.greenhouse_departments ?? null,
+        offices: job.greenhouse_offices ?? null,
+        sourceContentHtml: job.greenhouse_content ?? null,
+        sourceUpdatedAt: job.greenhouse_updated_at ?? null,
         category: job.category ?? null,
         contractTime: job.contract_time ?? null,
         contractType: job.contract_type ?? null,
@@ -431,13 +514,20 @@ async function importJobs(formData: FormData) {
     });
 
     try {
-      const externalIds = rows.map((row) => row.external_id);
-      const { data: importedOpportunities } = await supabase
-        .from("opportunities")
-        .select("*")
-        .eq("external_source", "adzuna")
-        .in("external_id", externalIds)
-        .limit(50);
+      const externalSources = [...new Set(rows.map((row) => row.external_source))];
+      let importedOpportunities: Opportunity[] = [];
+      for (const externalSource of externalSources) {
+        const idsForSource = rows
+          .filter((row) => row.external_source === externalSource)
+          .map((row) => row.external_id);
+        const { data: sourceOpportunities } = await supabase
+          .from("opportunities")
+          .select("*")
+          .eq("external_source", externalSource)
+          .in("external_id", idsForSource)
+          .limit(100);
+        importedOpportunities = [...importedOpportunities, ...((sourceOpportunities ?? []) as Opportunity[])];
+      }
       await supabase.from("job_pull_items").upsert(
         (importedOpportunities ?? []).map((opportunity) => ({
           pull_id: pull.id,
@@ -894,11 +984,19 @@ export default async function Home({
           <form action={importJobs} className="pull-form">
             <h2>Target</h2>
             <label>
+              Greenhouse boards
+              <textarea
+                name="greenhouseBoards"
+                placeholder="Optional: one board token per line, e.g. stripe, notion, anthropic"
+                rows={3}
+              />
+            </label>
+            <label>
               Role targets
               <textarea
                 defaultValue={"strategy\nbusiness operations\ncorporate development"}
                 name="roleTargets"
-                placeholder="One search target per line"
+                placeholder="One search target per line; optional when Greenhouse boards are set"
                 rows={4}
               />
             </label>
