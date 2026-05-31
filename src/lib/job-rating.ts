@@ -53,7 +53,7 @@ export async function rateJob(input: JobRatingInput): Promise<JobRating> {
         {
           role: "system",
           content: [
-            "You are Signal, an opportunity triage system.",
+            "You are Tangent, an opportunity discovery and preference-learning system.",
             "Recommend the next investigative action, not whether a job is objectively good.",
             "Use the user's taste memory as soft evidence, not rigid rules.",
             "Be decisive and concrete. No throat-clearing, no generic caveats, no consulting-speak.",

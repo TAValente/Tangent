@@ -1,5 +1,5 @@
 {
-  "name": "vector",
+  "name": "tangent",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -16,6 +16,15 @@
     "db:memory": "C:\\Progra~1\\nodejs\\node.exe scripts/rebuild-taste-memory.mjs",
     "db:rate": "C:\\Progra~1\\nodejs\\node.exe scripts/rate-jobs.mjs",
     "db:calibrate": "C:\\Progra~1\\nodejs\\node.exe scripts/rebuild-calibrations.mjs",
+    "inventory:serpapi": "C:\\Progra~1\\nodejs\\node.exe scripts/serpapi-supabase-ingest.mjs",
+    "inventory:ingest-warm": "C:\\Progra~1\\nodejs\\node.exe scripts/serpapi-supabase-ingest.mjs --limit-queries 10 --max-api-calls 10",
+    "inventory:hydrate": "C:\\Progra~1\\nodejs\\node.exe scripts/hydrate-warm-inventory.mjs",
+    "inventory:prepare": "C:\\Progra~1\\nodejs\\node.exe scripts/prepare-warm-inventory.mjs",
+    "inventory:embed": "C:\\Progra~1\\nodejs\\node.exe scripts/embed-warm-inventory.mjs",
+    "inventory:triage": "C:\\Progra~1\\nodejs\\node.exe scripts/triage-warm-inventory.mjs",
+    "inventory:parse": "C:\\Progra~1\\nodejs\\node.exe scripts/parse-warm-inventory.mjs",
+    "inventory:calibrate": "C:\\Progra~1\\nodejs\\node.exe scripts/build-llm-calibration-batch.mjs",
+    "calibration:create": "C:\\Progra~1\\nodejs\\node.exe scripts/build-llm-calibration-batch.mjs",
     "inspect:source": "C:\\Progra~1\\nodejs\\node.exe scripts/inspect-source.mjs",
     "start": "C:\\Progra~1\\nodejs\\node.exe node_modules/next/dist/bin/next start",
     "lint": "C:\\Progra~1\\nodejs\\node.exe node_modules/next/dist/bin/next lint"

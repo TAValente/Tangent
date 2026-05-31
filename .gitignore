@@ -6,5 +6,12 @@ dist/
 build/
 coverage/
 *.log
+*.tsbuildinfo
 dev-server.err
 dev-server.out
+data/*.sqlite3
+data/*.sqlite3-*
+data/*.db
+data/*.jsonl
+__pycache__/
+*.pyc

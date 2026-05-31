@@ -137,7 +137,7 @@ async function interpretReactionWithOpenAI(input: InterpretationInput): Promise<
       {
         role: "system",
         content: [
-          "You interpret career opportunity reactions for Signal.",
+          "You interpret career opportunity reactions for Tangent.",
           "Your job is not to decide whether the job is good.",
           "Infer what the user's reaction/comment reveals about their professional taste.",
           "Be specific, uncertainty-aware, and avoid psychologizing.",

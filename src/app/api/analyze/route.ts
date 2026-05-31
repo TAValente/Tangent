@@ -37,7 +37,7 @@ function fallbackAnalyze(input: AnalysisRequest) {
     summary: `${input.title}${input.company ? ` at ${input.company}` : ""}. This looks like a role worth a quick read, but the model needs more preference history before making a stronger call.`,
     recommendedAction,
     reasoning:
-      "OpenAI is not configured yet, so Signal used a lightweight keyword heuristic. Add OPENAI_API_KEY for richer opportunity interpretation.",
+      "OpenAI is not configured yet, so Tangent used a lightweight keyword heuristic. Add OPENAI_API_KEY for richer opportunity interpretation.",
     assumptions: ["You care more about investigative value than raw title match."],
     interestingSignals: interesting,
     cautionSignals: cautions,
@@ -67,7 +67,7 @@ export async function POST(request: Request) {
       {
         role: "system",
         content:
-          "You are Signal, an opportunity intelligence system. Recommend the next investigative action, not whether the job is objectively good. Be concise, uncertainty-aware, and specific."
+          "You are Tangent, an opportunity intelligence system. Recommend the next investigative action, not whether the job is objectively good. Be concise, uncertainty-aware, and specific."
       },
       {
         role: "user",
@@ -110,4 +110,3 @@ export async function POST(request: Request) {
   const output = response.output_text;
   return NextResponse.json(JSON.parse(output));
 }
-
